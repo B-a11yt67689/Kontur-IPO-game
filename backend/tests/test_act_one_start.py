@@ -13,7 +13,7 @@ from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, inspect, select, text
+from sqlalchemy import Engine, MetaData, Table, inspect, select, text
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 from alembic import command
@@ -22,6 +22,14 @@ from app.main import app
 from app.models import ActOneState, Base, GameSession, Participant, RoleAssignment
 from tests.test_captain import create_session, join_session, wait_for_blocked_request
 from tests.test_roles import claim_role, participant_headers, start_preparation
+
+POSITION_COLUMNS = (
+    "orders_per_client_position",
+    "average_price_position",
+    "payment_conversion_position",
+    "retention_position",
+    "virality_position",
+)
 
 
 @pytest.fixture
@@ -148,6 +156,7 @@ def test_start_commits_bonus_and_returns_current_snapshot_on_retry(
     assert state["clients"] == clients
     assert state["starting_roll"] == roll
     assert state["starting_bonus_available"] is available
+    assert all(state[column] == 1 for column in POSITION_COLUMNS)
     with engine.connect() as connection:
         assert (
             connection.scalar(
@@ -162,7 +171,12 @@ def test_start_commits_bonus_and_returns_current_snapshot_on_retry(
         connection.execute(
             ActOneState.__table__.update()
             .where(ActOneState.session_id == UUID(session_id))
-            .values(hiring_level=1, hiring_capacity=3, action_points=points - 30)
+            .values(
+                hiring_level=1,
+                hiring_capacity=3,
+                action_points=points - 30,
+                **dict.fromkeys(POSITION_COLUMNS, 20),
+            )
         )
     retry = client.post(start_path(session_id))
     assert retry.status_code == 200
@@ -173,6 +187,8 @@ def test_start_commits_bonus_and_returns_current_snapshot_on_retry(
         "action_points": points - 30,
     }
     random.assert_called_once_with(10)
+    state = stored_state(engine, session_id)
+    assert all(state[column] == 20 for column in POSITION_COLUMNS)
 
 
 @pytest.mark.parametrize("body", ["absent", "object", "null"])
@@ -449,6 +465,11 @@ def _valid_state_values(session_id):
             "ck_act_one_states_team_grades_array",
         ),
         ({"session_id": uuid4()}, "act_one_states_session_id_fkey"),
+        *[
+            ({column: value}, f"ck_act_one_states_{column}")
+            for column in POSITION_COLUMNS
+            for value in (0, 21)
+        ],
     ],
 )
 def test_act_state_database_constraints(engine, client, changes, constraint):
@@ -567,5 +588,52 @@ def test_act_state_migration_preserves_preparation_data(migrated_database, engin
                 )
                 == participant_id
             )
+    finally:
+        command.upgrade(config, "head")
+
+
+def test_metric_positions_migration_preserves_existing_act(engine):
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    session_id = uuid4()
+    command.downgrade(config, "0006_act_one_states")
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                GameSession.__table__.insert().values(
+                    id=session_id, name="legacy team", status="act_one"
+                )
+            )
+            legacy = Table("act_one_states", MetaData(), autoload_with=connection)
+            values = {
+                **_valid_state_values(session_id),
+                "balance": Decimal("267.45"),
+                "action_points": 51,
+                "hiring_level": 1,
+                "hiring_capacity": 3,
+                "hired_development_team_grades": ["middle", "senior"],
+            }
+            before = dict(
+                connection.execute(legacy.insert().values(values).returning(legacy))
+                .mappings()
+                .one()
+            )
+
+        command.upgrade(config, "0007_metric_positions")
+        assert stored_state(engine, str(session_id)) == {
+            **before,
+            **dict.fromkeys(POSITION_COLUMNS, 1),
+        }
+
+        command.downgrade(config, "0006_act_one_states")
+        with engine.connect() as connection:
+            restored = Table("act_one_states", MetaData(), autoload_with=connection)
+            after = (
+                connection.execute(
+                    select(restored).where(restored.c.session_id == session_id)
+                )
+                .mappings()
+                .one()
+            )
+            assert after == before
     finally:
         command.upgrade(config, "head")

@@ -19,7 +19,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, MappedColumn, mapped_column
 
 
 class Base(DeclarativeBase):
@@ -110,6 +110,17 @@ class RoleAssignment(Base):
     participant_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
 
 
+def _metric_position(code: str) -> MappedColumn[int]:
+    column = f"{code}_position"
+    return mapped_column(
+        Integer,
+        CheckConstraint(
+            f"{column} BETWEEN 1 AND 20", name=f"ck_act_one_states_{column}"
+        ),
+        server_default=text("1"),
+    )
+
+
 class ActOneState(Base):
     __tablename__ = "act_one_states"
     __table_args__ = (
@@ -157,3 +168,8 @@ class ActOneState(Base):
     )
     starting_roll: Mapped[int] = mapped_column(Integer, nullable=False)
     starting_bonus_available: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    orders_per_client_position: Mapped[int] = _metric_position("orders_per_client")
+    average_price_position: Mapped[int] = _metric_position("average_price")
+    payment_conversion_position: Mapped[int] = _metric_position("payment_conversion")
+    retention_position: Mapped[int] = _metric_position("retention")
+    virality_position: Mapped[int] = _metric_position("virality")

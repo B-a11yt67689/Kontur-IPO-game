@@ -58,7 +58,7 @@ def test_migration_schema(migrated_database: str) -> None:
             )
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0006_act_one_states"
+                == "0007_metric_positions"
             )
     finally:
         engine.dispose()
