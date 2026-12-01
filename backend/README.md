@@ -464,7 +464,7 @@ ARPC равен цене, умноженной на покупки на клие
 Успех — `200` со снимком: `session_id`, `act_number=1`, `status="act_one"`,
 `started_at` с часовым поясом, `balance` строкой Decimal, `clients`,
 `action_points`, `hiring_level`, `hiring_capacity`,
-`hired_development_team_grades`, `experiments_per_development_team` и
+`hired_development_team_grades`, `experiments_per_development_team`, `metrics` и
 `starting_bonus {roll, code, description, available}`. Для бонусов 1 и 9
 `available=false`. Credential и digest в ответ не включаются.
 
@@ -489,6 +489,13 @@ ARPC равен цене, умноженной на покупки на клие
 участника этой сессии; роль не обязательна. Администраторский JWT не заменяет
 credential участника. Снимок доступен после повторного подключения и не меняет
 состояние, не бросает кубик и не начисляет ресурсы.
+
+Поле `metrics` обязательно в снимках запуска акта, чтения и покупки стратегии
+найма. Оно содержит пять ключей: `orders_per_client`, `average_price`,
+`payment_conversion`, `retention` и `virality`. У каждого ключа `position`
+содержит целую позицию от 1 до 20 из сохранённого состояния сессии, а `value` —
+точное значение Decimal из соответствующей шкалы в виде строки JSON. Например,
+на второй позиции `payment_conversion` равна `{"position": 2, "value": "0.065"}`.
 
 Без/неверный/чужой credential и неизвестная сессия дают одинаковый
 `401` с `WWW-Authenticate: Bearer`. Только участник своей сессии получает `409`

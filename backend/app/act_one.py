@@ -15,12 +15,15 @@ from sqlalchemy.orm import Session
 from app.act_one_baseline import build_act_one_baseline
 from app.act_one_schemas import (
     ActOneSnapshot,
+    MetricSnapshot,
     PnlPreviewInputs,
     PnlPreviewResult,
+    ProductMetricsSnapshot,
     StartingBonusSnapshot,
 )
 from app.auth import unauthorized
 from app.database import create_database_engine, transaction
+from app.metric_tracks import get_metric_value
 from app.models import ActOneState, GameSession, Participant, RoleAssignment
 from app.pnl import PnlInputs, calculate_act_pnl
 from app.schemas import RoleCode
@@ -92,6 +95,10 @@ def _participant_role_query(credential: str) -> Select:
     )
 
 
+def _metric_snapshot(code: str, position: int) -> MetricSnapshot:
+    return MetricSnapshot(position=position, value=get_metric_value(code, position))
+
+
 def build_act_one_snapshot(state: ActOneState) -> ActOneSnapshot:
     bonus = resolve_starting_roll(state.starting_roll)
     return ActOneSnapshot(
@@ -104,6 +111,19 @@ def build_act_one_snapshot(state: ActOneState) -> ActOneSnapshot:
         hiring_capacity=state.hiring_capacity,
         hired_development_team_grades=list(state.hired_development_team_grades),
         experiments_per_development_team=state.experiments_per_development_team,
+        metrics=ProductMetricsSnapshot(
+            orders_per_client=_metric_snapshot(
+                "orders_per_client", state.orders_per_client_position
+            ),
+            average_price=_metric_snapshot(
+                "average_price", state.average_price_position
+            ),
+            payment_conversion=_metric_snapshot(
+                "payment_conversion", state.payment_conversion_position
+            ),
+            retention=_metric_snapshot("retention", state.retention_position),
+            virality=_metric_snapshot("virality", state.virality_position),
+        ),
         starting_bonus=StartingBonusSnapshot(
             roll=bonus.roll,
             code=bonus.code,

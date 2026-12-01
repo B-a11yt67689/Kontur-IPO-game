@@ -20,6 +20,19 @@ class StartingBonusSnapshot(BaseModel):
     available: bool
 
 
+class MetricSnapshot(BaseModel):
+    position: Annotated[int, Field(strict=True, ge=1, le=20)]
+    value: Decimal
+
+
+class ProductMetricsSnapshot(BaseModel):
+    orders_per_client: MetricSnapshot
+    average_price: MetricSnapshot
+    payment_conversion: MetricSnapshot
+    retention: MetricSnapshot
+    virality: MetricSnapshot
+
+
 class ActOneSnapshot(BaseModel):
     session_id: UUID
     act_number: Literal[1] = 1
@@ -33,6 +46,7 @@ class ActOneSnapshot(BaseModel):
     hired_development_team_grades: list[str]
     experiments_per_development_team: int
     starting_bonus: StartingBonusSnapshot
+    metrics: ProductMetricsSnapshot
 
 
 NonnegativeDecimal = Annotated[Decimal, Field(ge=0, allow_inf_nan=False)]

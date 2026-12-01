@@ -128,8 +128,16 @@ def test_start_commits_bonus_and_returns_current_snapshot_on_retry(
         "hired_development_team_grades",
         "experiments_per_development_team",
         "starting_bonus",
+        "metrics",
     }
     assert snapshot["session_id"] == session_id
+    assert snapshot["metrics"] == {
+        "orders_per_client": {"position": 1, "value": "1.2"},
+        "average_price": {"position": 1, "value": "1.9"},
+        "payment_conversion": {"position": 1, "value": "0.06"},
+        "retention": {"position": 1, "value": "0.3"},
+        "virality": {"position": 1, "value": "0.06"},
+    }
     assert snapshot["act_number"] == 1
     assert snapshot["status"] == "act_one"
     assert datetime.fromisoformat(snapshot["started_at"]).utcoffset() is not None
@@ -182,6 +190,13 @@ def test_start_commits_bonus_and_returns_current_snapshot_on_retry(
     assert retry.status_code == 200
     assert retry.json() == {
         **snapshot,
+        "metrics": {
+            "orders_per_client": {"position": 20, "value": "2.35"},
+            "average_price": {"position": 20, "value": "2.85"},
+            "payment_conversion": {"position": 20, "value": "0.155"},
+            "retention": {"position": 20, "value": "0.77"},
+            "virality": {"position": 20, "value": "0.49"},
+        },
         "hiring_level": 1,
         "hiring_capacity": 3,
         "action_points": points - 30,

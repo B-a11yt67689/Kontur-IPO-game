@@ -32,9 +32,28 @@ def test_purchase_preserves_other_resources_and_survives_reconnect_and_start_ret
     monkeypatch.setattr("app.act_one.secrets.randbelow", random)
     started = client.post(start_path(session_id))
     assert started.status_code == 200
+    with engine.begin() as connection:
+        connection.execute(
+            ActOneState.__table__.update()
+            .where(ActOneState.session_id == UUID(session_id))
+            .values(
+                orders_per_client_position=6,
+                average_price_position=3,
+                payment_conversion_position=2,
+                retention_position=12,
+                virality_position=19,
+            )
+        )
     before = stored_state(engine, session_id)
     expected = {
         **started.json(),
+        "metrics": {
+            "orders_per_client": {"position": 6, "value": "1.65"},
+            "average_price": {"position": 3, "value": "2.0"},
+            "payment_conversion": {"position": 2, "value": "0.065"},
+            "retention": {"position": 12, "value": "0.57"},
+            "virality": {"position": 19, "value": "0.47"},
+        },
         "action_points": action_points,
         "hiring_level": 1,
         "hiring_capacity": 3,
