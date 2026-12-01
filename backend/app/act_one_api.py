@@ -7,7 +7,13 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.concurrency import run_in_threadpool
 
-from app.act_one import preview_act_one_pnl, read_act_one, start_act_one, upgrade_hiring
+from app.act_one import (
+    apply_metric_bonus,
+    preview_act_one_pnl,
+    read_act_one,
+    start_act_one,
+    upgrade_hiring,
+)
 from app.act_one_schemas import (
     ActOneSnapshot,
     EmptyActOneCommand,
@@ -65,6 +71,18 @@ def upgrade_first_hiring_level(
     credential: str = Depends(participant_credential),
 ) -> ActOneSnapshot:
     return upgrade_hiring(session_id, credential)
+
+
+@router.post(
+    "/sessions/{session_id}/acts/1/starting-bonus/metric/apply",
+    response_model=ActOneSnapshot,
+)
+def apply_starting_metric_bonus(
+    session_id: UUID,
+    payload: EmptyActOneCommand | None = None,
+    credential: str = Depends(participant_credential),
+) -> ActOneSnapshot:
+    return apply_metric_bonus(session_id, credential)
 
 
 @router.post(

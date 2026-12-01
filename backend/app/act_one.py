@@ -253,3 +253,40 @@ def upgrade_hiring(session_id: UUID, credential: str) -> ActOneSnapshot:
             session.flush()
         response = build_act_one_snapshot(state)
     return response
+
+
+def apply_metric_bonus(session_id: UUID, credential: str) -> ActOneSnapshot:
+    """Advance the saved roll's metric once at the captain's request."""
+    with act_one_transaction() as session:
+        actor_id = session.scalar(
+            select(Participant.id).where(
+                Participant.session_id == session_id,
+                Participant.credential_digest == participant_digest(credential),
+            )
+        )
+        if actor_id is None:
+            raise unauthorized()
+        game = locked_game(session, session_id)
+        if game.captain_participant_id != actor_id:
+            raise HTTPException(status_code=403, detail="Captain required")
+        if game.status != "act_one":
+            raise HTTPException(status_code=409, detail="Act one is not available")
+        state = session.get(ActOneState, session_id)
+        if state is None:
+            raise HTTPException(status_code=409, detail="Act one state missing")
+
+        bonus = resolve_starting_roll(state.starting_roll)
+        if not 2 <= bonus.roll <= 6:
+            raise HTTPException(status_code=409, detail="No starting metric bonus")
+        if state.starting_bonus_available:
+            position_field = f"{bonus.code}_position"
+            position = getattr(state, position_field)
+            if position == 20:
+                raise HTTPException(
+                    status_code=409, detail="Metric at maximum position"
+                )
+            setattr(state, position_field, position + 1)
+            state.starting_bonus_available = False
+            session.flush()
+        response = build_act_one_snapshot(state)
+    return response
