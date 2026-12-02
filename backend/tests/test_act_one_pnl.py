@@ -22,13 +22,13 @@ from tests.test_captain import create_session, join_session
 from tests.test_roles import participant_headers
 
 REQUIRED_FINANCIAL_FIELDS = (
-    "average_price",
-    "orders_per_client",
     "advertising_budget",
     "marketing_payroll",
 )
 FINANCIAL_FIELDS = (
     *REQUIRED_FINANCIAL_FIELDS,
+    "average_price",
+    "orders_per_client",
     "development_payroll",
     "support_payroll",
 )
@@ -128,16 +128,55 @@ def test_preview_resolves_payroll_independently(
     assert stored_state(engine, session_id) == before
 
 
-def test_openapi_preview_optional_payroll_accepts_numbers_and_strings():
+@pytest.mark.parametrize(
+    "overrides,arpc,total_cogs",
+    [
+        ({}, "3.7125", "3.30"),
+        ({"average_price": "0.125"}, "0.20625", "3.30"),
+        ({"orders_per_client": "0.125"}, "0.28125", "0.250"),
+        ({"average_price": 0}, "0.00", "3.30"),
+        ({"orders_per_client": 0}, "0.00", "0"),
+    ],
+)
+def test_preview_resolves_product_metrics_independently(
+    client, engine, prepared_team, overrides, arpc, total_cogs
+):
+    session_id, members = prepared_team
+    assert client.post(start_path(session_id)).status_code == 200
+    with engine.begin() as connection:
+        connection.execute(
+            ActOneState.__table__.update()
+            .where(ActOneState.session_id == UUID(session_id))
+            .values(average_price_position=8, orders_per_client_position=6)
+        )
+    response = client.post(
+        preview_path(session_id),
+        headers=participant_headers(members[3]),
+        json={
+            "clients": 2,
+            "advertising_budget": 0,
+            "marketing_payroll": 0,
+            **overrides,
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["arpc"] == arpc
+    assert response.json()["total_cogs"] == total_cogs
+
+
+def test_openapi_preview_optional_fields_accept_numbers_and_strings():
     schema = app.openapi()["components"]["schemas"]["PnlPreviewInputs"]
     assert set(schema["required"]) == {
-        "average_price",
-        "orders_per_client",
         "clients",
         "advertising_budget",
         "marketing_payroll",
     }
-    for name in ("development_payroll", "support_payroll"):
+    for name in (
+        "average_price",
+        "orders_per_client",
+        "development_payroll",
+        "support_payroll",
+    ):
         choices = schema["properties"][name]["anyOf"]
         assert {choice["type"] for choice in choices} == {"number", "string"}
 
@@ -256,6 +295,7 @@ def test_preview_uses_one_authorized_select_without_writes(
     session_id, members = prepared_team
     assert client.post(start_path(session_id)).status_code == 200
     del payload["development_payroll"], payload["support_payroll"]
+    del payload["average_price"], payload["orders_per_client"]
     engine = create_database_engine(migrated_database)
     try:
         with engine.connect():

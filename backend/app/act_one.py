@@ -220,6 +220,8 @@ def preview_act_one_pnl(
     """Calculate P&L without writing results or ending the current act."""
     snapshot = read_act_one(session_id, credential, required_role="cfo")
     scenario = inputs.model_dump(exclude_unset=True)
+    scenario.setdefault("average_price", snapshot.metrics.average_price.value)
+    scenario.setdefault("orders_per_client", snapshot.metrics.orders_per_client.value)
     try:
         if "development_payroll" not in scenario:
             scenario["development_payroll"] = calculate_development_payroll(

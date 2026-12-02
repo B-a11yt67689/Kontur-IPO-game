@@ -55,8 +55,14 @@ NonnegativeDecimal = Annotated[Decimal, Field(ge=0, allow_inf_nan=False)]
 class PnlPreviewInputs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    average_price: NonnegativeDecimal
-    orders_per_client: NonnegativeDecimal
+    average_price: NonnegativeDecimal = Field(
+        default_factory=Decimal,
+        description="Defaults to the session's current average price.",
+    )
+    orders_per_client: NonnegativeDecimal = Field(
+        default_factory=Decimal,
+        description="Defaults to the session's current orders per client.",
+    )
     clients: Annotated[int, Field(strict=True, ge=0)]
     advertising_budget: NonnegativeDecimal
     marketing_payroll: NonnegativeDecimal
