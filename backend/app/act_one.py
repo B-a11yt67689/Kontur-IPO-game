@@ -23,11 +23,13 @@ from app.act_one_schemas import (
 )
 from app.auth import unauthorized
 from app.database import create_database_engine, transaction
+from app.development_payroll import calculate_development_payroll
 from app.metric_tracks import get_metric_value
 from app.models import ActOneState, GameSession, Participant, RoleAssignment
 from app.pnl import PnlInputs, calculate_act_pnl
 from app.schemas import RoleCode
 from app.starting_bonus import resolve_starting_roll
+from app.support_payroll import calculate_support_payroll
 
 FIRST_HIRING_UPGRADE_COST = 30
 
@@ -217,12 +219,21 @@ def preview_act_one_pnl(
 ) -> PnlPreviewResult:
     """Calculate P&L without writing results or ending the current act."""
     snapshot = read_act_one(session_id, credential, required_role="cfo")
+    scenario = inputs.model_dump(exclude_unset=True)
     try:
+        if "development_payroll" not in scenario:
+            scenario["development_payroll"] = calculate_development_payroll(
+                snapshot.hired_development_team_grades
+            )
+        if "support_payroll" not in scenario:
+            scenario["support_payroll"] = calculate_support_payroll(
+                inputs.clients
+            ).payroll
         result = calculate_act_pnl(
             PnlInputs(
                 act_number=1,
                 balance_at_start=snapshot.balance,
-                **inputs.model_dump(),
+                **scenario,
             )
         )
     except DecimalException:

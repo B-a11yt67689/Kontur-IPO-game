@@ -60,8 +60,8 @@ class PnlPreviewInputs(BaseModel):
     clients: Annotated[int, Field(strict=True, ge=0)]
     advertising_budget: NonnegativeDecimal
     marketing_payroll: NonnegativeDecimal
-    development_payroll: NonnegativeDecimal
-    support_payroll: NonnegativeDecimal
+    development_payroll: NonnegativeDecimal = Field(default_factory=Decimal)
+    support_payroll: NonnegativeDecimal = Field(default_factory=Decimal)
 
 
 class PnlPreviewResult(BaseModel):

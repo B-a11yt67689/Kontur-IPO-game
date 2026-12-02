@@ -21,11 +21,14 @@ from tests.test_act_one_start import start_path, stored_state
 from tests.test_captain import create_session, join_session
 from tests.test_roles import participant_headers
 
-FINANCIAL_FIELDS = (
+REQUIRED_FINANCIAL_FIELDS = (
     "average_price",
     "orders_per_client",
     "advertising_budget",
     "marketing_payroll",
+)
+FINANCIAL_FIELDS = (
+    *REQUIRED_FINANCIAL_FIELDS,
     "development_payroll",
     "support_payroll",
 )
@@ -91,6 +94,52 @@ def test_preview_matches_excel_and_is_repeatable_without_writing_state(
     assert snapshot.status_code == 200
     assert snapshot.json() == started.json()
     random.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "overrides,expected_costs",
+    [
+        ({}, "245"),
+        ({"development_payroll": 0}, "140"),
+        ({"support_payroll": "0.125"}, "145.125"),
+        ({"development_payroll": "0.125", "support_payroll": 0}, "40.125"),
+    ],
+)
+def test_preview_resolves_payroll_independently(
+    client, engine, prepared_team, payload, overrides, expected_costs
+):
+    session_id, members = prepared_team
+    assert client.post(start_path(session_id)).status_code == 200
+    with engine.begin() as connection:
+        connection.execute(
+            ActOneState.__table__.update()
+            .where(ActOneState.session_id == UUID(session_id))
+            .values(hired_development_team_grades=["middle", "senior"])
+        )
+    before = stored_state(engine, session_id)
+    del payload["development_payroll"], payload["support_payroll"]
+    response = client.post(
+        preview_path(session_id),
+        headers=participant_headers(members[3]),
+        json={**payload, "clients": 151, **overrides},
+    )
+    assert response.status_code == 200
+    assert response.json()["operating_costs"] == expected_costs
+    assert stored_state(engine, session_id) == before
+
+
+def test_openapi_preview_optional_payroll_accepts_numbers_and_strings():
+    schema = app.openapi()["components"]["schemas"]["PnlPreviewInputs"]
+    assert set(schema["required"]) == {
+        "average_price",
+        "orders_per_client",
+        "clients",
+        "advertising_budget",
+        "marketing_payroll",
+    }
+    for name in ("development_payroll", "support_payroll"):
+        choices = schema["properties"][name]["anyOf"]
+        assert {choice["type"] for choice in choices} == {"number", "string"}
 
 
 def test_preview_accepts_json_numbers_and_uses_saved_balance(
@@ -206,6 +255,7 @@ def test_preview_uses_one_authorized_select_without_writes(
 ):
     session_id, members = prepared_team
     assert client.post(start_path(session_id)).status_code == 200
+    del payload["development_payroll"], payload["support_payroll"]
     engine = create_database_engine(migrated_database)
     try:
         with engine.connect():
@@ -255,8 +305,8 @@ def test_preview_validation_requires_strict_nonnegative_clients(
     assert response.json() == {"detail": "Invalid act one request"}
 
 
-@pytest.mark.parametrize("field", [*FINANCIAL_FIELDS, "clients"])
-def test_preview_validation_requires_every_field(validation_client, payload, field):
+@pytest.mark.parametrize("field", [*REQUIRED_FINANCIAL_FIELDS, "clients"])
+def test_preview_validation_requires_other_fields(validation_client, payload, field):
     del payload[field]
     response = validation_client.post(preview_path(str(uuid4())), json=payload)
     assert response.status_code == 422
