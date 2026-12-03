@@ -380,3 +380,62 @@ def test_first_act_public_api_flow_is_persistent_and_isolates_two_sessions(
         for team in teams
         for role in ROLES
     }
+
+
+def test_average_price_card_applies_once_and_changes_cfo_forecast(
+    migrated_database, admin_headers, monkeypatch
+):
+    monkeypatch.setenv("DATABASE_URL", migrated_database)
+    # Give both captains the same card so a cross-session update is observable.
+    monkeypatch.setattr("app.act_one.secrets.randbelow", lambda _: 4)
+    with ExitStack() as resources:
+        admin = resources.enter_context(TestClient(app, headers=admin_headers))
+        first = _prepare_team(admin, resources, "Основная команда")
+        second = _prepare_team(admin, resources, "Контрольная команда")
+        assert first.session_id != second.session_id
+        credentials = [
+            member["participant_credential"]
+            for team in (first, second)
+            for member in team.members.values()
+        ]
+        for team in (first, second):
+            initial = _game_payload(admin.post(f"{team.act_path}/start"), credentials)
+            _assert_initial_snapshot(initial, team, 5, "average_price", 130, 60, True)
+            assert initial["metrics"]["average_price"] == {
+                "position": 1,
+                "value": "1.9",
+            }
+
+        captain, cfo = first.actors["cto"], first.actors["cfo"]
+        before = _game_payload(captain.get(first.act_path), credentials)
+        control = second.actors["cfo"]
+        control_before = _game_payload(control.get(second.act_path), credentials)
+        scenario = {
+            key: value for key, value in PNL_INPUTS.items() if key != "average_price"
+        }
+        forecast_path = f"{first.act_path}/pnl/preview"
+        baseline = _game_payload(cfo.post(forecast_path, json=scenario), credentials)
+        # 42 clients x 1.3 orders x 1.9 per order = 103.74.
+        assert Decimal(baseline["gross_revenue"]) == Decimal("103.74")
+
+        expected = {
+            **before,
+            "metrics": {
+                **before["metrics"],
+                "average_price": {"position": 2, "value": "1.95"},
+            },
+            "starting_bonus": {**before["starting_bonus"], "available": False},
+        }
+        for _ in range(2):
+            applied = captain.post(f"{first.act_path}/starting-bonus/metric/apply")
+            assert _game_payload(applied, credentials) == expected
+            assert _game_payload(cfo.get(first.act_path), credentials) == expected
+
+        preview = _game_payload(cfo.post(forecast_path, json=scenario), credentials)
+        # Same 54.6 orders x 1.95 = 106.47, up 2.73 on the starting price.
+        assert Decimal(preview["gross_revenue"]) == Decimal("106.47")
+        assert _game_payload(cfo.get(first.act_path), credentials) == expected
+        assert expected["balance"] == "675.00"
+        assert (
+            _game_payload(control.get(second.act_path), credentials) == control_before
+        )
