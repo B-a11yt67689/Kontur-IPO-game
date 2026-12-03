@@ -6,6 +6,7 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
+from app.marketing_teams import MarketingGrade
 from app.starting_bonus import BonusCode
 
 
@@ -81,3 +82,44 @@ class PnlPreviewResult(BaseModel):
     operating_costs: Decimal
     result: Decimal
     balance_after_result: Decimal
+
+
+class AdvertisingCampaignInputs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    grade: MarketingGrade
+    roll: Annotated[int, Field(strict=True, ge=1, le=20)]
+    advertising_clients: Annotated[int, Field(strict=True, ge=0)]
+
+
+class MarketingPreviewInputs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    seo_team_grades: Annotated[list[MarketingGrade], Field(strict=True)]
+    advertising: AdvertisingCampaignInputs | None = None
+
+
+class MarketingResultSchema(BaseModel):
+    model_config = ConfigDict(from_attributes=True, allow_inf_nan=False)
+
+    seo_clients: int
+    advertising_clients: int
+    advertising_budget: Decimal
+    marketing_payroll: Decimal
+
+
+class PayingClientsResult(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    retained: int
+    viral: int
+    new_paying: int
+    clients_at_end: int
+
+
+class MarketingPreviewResult(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    marketing: MarketingResultSchema
+    paying_clients: PayingClientsResult
+    pnl: PnlPreviewResult

@@ -291,6 +291,7 @@ async def safe_validation(
         "/sessions/{session_id}/acts/1/start",
         "/sessions/{session_id}/acts/1/hiring/upgrade",
         "/sessions/{session_id}/acts/1/pnl/preview",
+        "/sessions/{session_id}/acts/1/marketing/preview",
     }:
         return JSONResponse(
             status_code=422, content={"detail": "Invalid act one request"}

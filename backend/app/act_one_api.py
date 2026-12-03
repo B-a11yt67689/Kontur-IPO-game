@@ -9,6 +9,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.act_one import (
     apply_metric_bonus,
+    preview_act_one_marketing,
     preview_act_one_pnl,
     read_act_one,
     start_act_one,
@@ -17,6 +18,8 @@ from app.act_one import (
 from app.act_one_schemas import (
     ActOneSnapshot,
     EmptyActOneCommand,
+    MarketingPreviewInputs,
+    MarketingPreviewResult,
     PnlPreviewInputs,
     PnlPreviewResult,
 )
@@ -94,3 +97,15 @@ def preview_first_act_pnl(
     credential: str = Depends(participant_credential),
 ) -> PnlPreviewResult:
     return preview_act_one_pnl(session_id, credential, payload)
+
+
+@router.post(
+    "/sessions/{session_id}/acts/1/marketing/preview",
+    response_model=MarketingPreviewResult,
+)
+def preview_first_act_marketing(
+    session_id: UUID,
+    payload: MarketingPreviewInputs,
+    credential: str = Depends(participant_credential),
+) -> MarketingPreviewResult:
+    return preview_act_one_marketing(session_id, credential, payload)

@@ -15,6 +15,8 @@ from sqlalchemy.orm import Session
 from app.act_one_baseline import build_act_one_baseline
 from app.act_one_schemas import (
     ActOneSnapshot,
+    MarketingPreviewInputs,
+    MarketingPreviewResult,
     MetricSnapshot,
     PnlPreviewInputs,
     PnlPreviewResult,
@@ -24,6 +26,8 @@ from app.act_one_schemas import (
 from app.auth import unauthorized
 from app.database import create_database_engine, transaction
 from app.development_payroll import calculate_development_payroll
+from app.marketing_forecast import calculate_marketing_forecast
+from app.marketing_scenario import AdvertisingCampaign, MarketingScenario
 from app.metric_tracks import get_metric_value
 from app.models import ActOneState, GameSession, Participant, RoleAssignment
 from app.pnl import PnlInputs, calculate_act_pnl
@@ -243,6 +247,26 @@ def preview_act_one_pnl(
             status_code=422, detail="P&L inputs cannot be represented"
         ) from None
     return PnlPreviewResult.model_validate(result)
+
+
+def preview_act_one_marketing(
+    session_id: UUID, credential: str, inputs: MarketingPreviewInputs
+) -> MarketingPreviewResult:
+    """Forecast hypothetical marketing using the CFO's current act snapshot."""
+    snapshot = read_act_one(session_id, credential, required_role="cfo")
+    advertising = (
+        AdvertisingCampaign(**inputs.advertising.model_dump())
+        if inputs.advertising is not None
+        else None
+    )
+    scenario = MarketingScenario(inputs.seo_team_grades, advertising)
+    try:
+        result = calculate_marketing_forecast(snapshot, scenario)
+    except DecimalException:
+        raise HTTPException(
+            status_code=422, detail="Marketing inputs cannot be represented"
+        ) from None
+    return MarketingPreviewResult.model_validate(result)
 
 
 def upgrade_hiring(session_id: UUID, credential: str) -> ActOneSnapshot:
