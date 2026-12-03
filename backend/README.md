@@ -601,6 +601,145 @@ credential, admin JWT и неизвестной сессии, `403` для св�
 при ошибке БД. Авторизация, роль, фаза и состояние читаются одним SELECT.
 Проверки: `python -m pytest tests/test_act_one_pnl.py`.
 
+## Предпросмотр маркетингового сценария для CFO
+
+`POST /sessions/{session_id}/acts/1/marketing/preview` доступен участнику
+своей сессии с назначенной ролью `cfo`. Передайте participant credential в
+`Authorization: Bearer ...`. Сессию должен создать администратор, в подготовке
+должны быть назначены капитан и все четыре роли, а первый акт — запущен.
+
+Сначала получите сохранённое состояние своей сессии:
+
+```sh
+curl --request GET \
+  'http://localhost:8000/sessions/<SESSION_ID>/acts/1' \
+  --header 'Authorization: Bearer <PARTICIPANT_CREDENTIAL>'
+```
+
+Замените `<SESSION_ID>` идентификатором своей сессии, а
+`<PARTICIPANT_CREDENTIAL>` — credential её участника с ролью CFO.
+Примеры ниже рассчитаны для снимка с 60 клиентами, балансом `"675.00"`,
+двумя Junior-командами разработки и исходными метриками: средний чек `"1.9"`,
+заказы на клиента `"1.2"`, конверсия `"0.06"`, удержание `"0.3"`,
+виральность `"0.06"`. Стартовый бонус метрики ещё не применён; в проверке
+примеров выпал бонус 6 (`payment_conversion`), который оставлен доступным.
+Если текущий снимок отличается, прогноз будет рассчитан по его значениям.
+
+Тело запроса содержит обязательный массив `seo_team_grades`; пустой массив
+разрешён. Каждый грейд — `"junior"`, `"middle"` или `"senior"`.
+`advertising` необязателен: поле можно пропустить или передать `null`.
+Если объект передан, обязательны все три поля: `grade`, `roll` (целое 1–20)
+и `advertising_clients` (целое от 0). Для целых полей bool, строки и дробные
+JSON-числа запрещены. Дополнительные поля в теле и в кампании запрещены.
+Акт, баланс, текущие метрики, ФОТ разработки и поддержки определяет сервер.
+
+Одна SEO Junior и одна рекламная Junior, бросок 11 и 750 привлечённых:
+
+```sh
+curl --request POST \
+  'http://localhost:8000/sessions/<SESSION_ID>/acts/1/marketing/preview' \
+  --header 'Authorization: Bearer <PARTICIPANT_CREDENTIAL>' \
+  --header 'Content-Type: application/json' \
+  --data-raw '{"seo_team_grades":["junior"],"advertising":{"grade":"junior","roll":11,"advertising_clients":750}}'
+```
+
+Полный ответ `200` для указанного исходного снимка:
+
+```json
+{
+  "marketing": {
+    "seo_clients": 300,
+    "advertising_clients": 750,
+    "advertising_budget": "97.50",
+    "marketing_payroll": "20"
+  },
+  "paying_clients": {
+    "retained": 18,
+    "viral": 4,
+    "new_paying": 63,
+    "clients_at_end": 85
+  },
+  "pnl": {
+    "arpc": "2.28",
+    "gross_revenue": "193.80",
+    "unit_cogs": "1",
+    "total_cogs": "102.0",
+    "business_costs": "30",
+    "operating_costs": "160",
+    "result": "-165.70",
+    "balance_after_result": "509.30"
+  }
+}
+```
+
+`marketing.seo_clients` и `marketing.advertising_clients` — трафик до
+платёжной конверсии. В этом запросе это 300 и 750. Рекламный бюджет равен
+750 × 0.13 = 97.50; ФОТ двух маркетинговых команд — 20.
+
+`paying_clients` содержит целые группы платящих: `retained` — удержанные,
+`viral` — привлечённые вирально, `new_paying` — конверсия суммы SEO- и
+рекламного трафика, `clients_at_end` — сумма трёх групп. Каждая группа
+округляется вверх отдельно. Именно `clients_at_end` используется для P&L и
+расчёта поддержки, а не сумма трафика до конверсии.
+
+Минимальный запрос с той же SEO Junior без рекламы:
+
+```sh
+curl --request POST \
+  'http://localhost:8000/sessions/<SESSION_ID>/acts/1/marketing/preview' \
+  --header 'Authorization: Bearer <PARTICIPANT_CREDENTIAL>' \
+  --header 'Content-Type: application/json' \
+  --data-raw '{"seo_team_grades":["junior"]}'
+```
+
+Полный ответ `200` при том же исходном снимке:
+
+```json
+{
+  "marketing": {
+    "seo_clients": 300,
+    "advertising_clients": 0,
+    "advertising_budget": "0",
+    "marketing_payroll": "10"
+  },
+  "paying_clients": {
+    "retained": 18,
+    "viral": 4,
+    "new_paying": 18,
+    "clients_at_end": 40
+  },
+  "pnl": {
+    "arpc": "2.28",
+    "gross_revenue": "91.20",
+    "unit_cogs": "1",
+    "total_cogs": "48.0",
+    "business_costs": "30",
+    "operating_costs": "150",
+    "result": "-106.80",
+    "balance_after_result": "568.20"
+  }
+}
+```
+
+Без рекламной команды рекламный трафик и бюджет равны 0, ФОТ маркетинга — 10.
+Если передать рекламную команду с `advertising_clients: 0`, её зарплата всё
+равно войдёт в ФОТ.
+
+Все Decimal в ответе передаются JSON-строками без дополнительного округления;
+счётчики клиентов — JSON-числа. `pnl.balance_after_result` — прогнозный баланс
+после результата этого сценария. Он не записывается в сессию: оба запроса
+сохраняют баланс `"675.00"`, клиентов, команды, очки действий и бонус.
+Предпросмотр допускает гипотетический состав без проверки доступности найма
+и лимитов стратегии; он не покупает команды и не завершает акт.
+
+Для отсутствующего, неверного или чужого participant credential, admin JWT
+и неизвестной сессии возвращается `401`; участнику своей сессии без роли CFO —
+`403`; вне активного первого акта или без сохранённого состояния — `409`.
+Ошибки тела дают безопасный `422`, ошибки БД — санитизированный `503`.
+
+`POST /sessions/{session_id}/acts/1/pnl/preview` также доступен: его контракт
+с готовым числом клиентов, рекламным бюджетом и ФОТ маркетинга описан выше.
+
 ## Сквозная проверка API первого акта
 
 `tests/test_act_one_end_to_end.py` проверяет три сценария стартового бонуса:
