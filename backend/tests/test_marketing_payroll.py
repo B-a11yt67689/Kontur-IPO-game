@@ -18,9 +18,7 @@ from app.marketing_payroll import calculate_marketing_payroll
         (["senior", "junior", "middle", "senior"], 110),
     ],
 )
-def test_marketing_payroll(
-    roster_type: type, grades: list[str], expected: int
-) -> None:
+def test_marketing_payroll(roster_type: type, grades: list[str], expected: int) -> None:
     result = calculate_marketing_payroll(roster_type(grades))
     assert isinstance(result, Decimal)
     assert result == Decimal(expected)

@@ -439,3 +439,174 @@ def test_average_price_card_applies_once_and_changes_cfo_forecast(
         assert (
             _game_payload(control.get(second.act_path), credentials) == control_before
         )
+
+
+def test_conversion_card_updates_cfo_forecast_once_and_isolates_sessions(
+    migrated_database, auth_config, monkeypatch
+):
+    monkeypatch.setenv("DATABASE_URL", migrated_database)
+    random = Mock(side_effect=[5, 5])  # Both parties draw roll 6: payment conversion.
+    monkeypatch.setattr("app.act_one.secrets.randbelow", random)
+    scenario = {
+        "seo_team_grades": ["junior"],
+        "advertising": {
+            "grade": "junior",
+            "roll": 11,
+            "advertising_clients": 750,
+        },
+    }
+    with ExitStack() as resources:
+        admin = resources.enter_context(TestClient(app))
+        login = admin.post(
+            "/auth/login",
+            json={
+                "username": auth_config["ADMIN_USERNAME"],
+                "password": "fictional-test-password",
+            },
+        )
+        assert login.status_code == 200
+        admin.headers["Authorization"] = f"Bearer {login.json()['access_token']}"
+        first = _prepare_team(admin, resources, "Конверсия: основная команда")
+        second = _prepare_team(admin, resources, "Конверсия: контрольная команда")
+        assert first.session_id != second.session_id
+        teams = (first, second)
+        credentials = [
+            member["participant_credential"]
+            for team in teams
+            for member in team.members.values()
+        ]
+        initial, baseline = {}, {}
+        for team in teams:
+            initial[team.session_id] = _game_payload(
+                admin.post(f"{team.act_path}/start"), credentials
+            )
+            snapshot = initial[team.session_id]
+            _assert_initial_snapshot(
+                snapshot, team, 6, "payment_conversion", 130, 60, True
+            )
+            assert snapshot["metrics"]["payment_conversion"] == {
+                "position": 1,
+                "value": "0.06",
+            }
+            cfo = team.actors["cfo"]
+            baseline[team.session_id] = _game_payload(
+                cfo.post(f"{team.act_path}/marketing/preview", json=scenario),
+                credentials,
+            )
+            forecast = baseline[team.session_id]
+            assert forecast["paying_clients"] == {
+                "retained": 18,
+                "viral": 4,
+                "new_paying": 63,
+                "clients_at_end": 85,
+            }
+            assert Decimal(forecast["pnl"]["gross_revenue"]) == Decimal("193.80")
+            assert Decimal(forecast["marketing"]["advertising_budget"]) == Decimal(
+                "97.50"
+            )
+            assert _game_payload(cfo.get(team.act_path), credentials) == snapshot
+        assert (
+            initial[first.session_id]["metrics"]
+            == initial[second.session_id]["metrics"]
+        )
+        assert baseline[first.session_id] == baseline[second.session_id]
+        assert random.call_args_list == [call(10), call(10)]
+
+        before = initial[first.session_id]
+        expected_first = {
+            **before,
+            "metrics": {
+                **before["metrics"],
+                "payment_conversion": {"position": 2, "value": "0.065"},
+            },
+            "starting_bonus": {**before["starting_bonus"], "available": False},
+        }
+        captain, cfo = first.actors["cto"], first.actors["cfo"]
+        updated_forecasts = []
+        for _ in range(2):
+            applied = captain.post(f"{first.act_path}/starting-bonus/metric/apply")
+            assert _game_payload(applied, credentials) == expected_first
+            forecast = _game_payload(
+                cfo.post(f"{first.act_path}/marketing/preview", json=scenario),
+                credentials,
+            )
+            updated_forecasts.append(forecast)
+            assert forecast["paying_clients"] == {
+                "retained": 18,
+                "viral": 4,
+                "new_paying": 69,
+                "clients_at_end": 91,
+            }
+            assert forecast["marketing"] == baseline[first.session_id]["marketing"]
+            assert Decimal(forecast["marketing"]["advertising_budget"]) == Decimal(
+                "97.50"
+            )
+            assert Decimal(forecast["pnl"]["gross_revenue"]) == Decimal("207.48")
+            assert Decimal(forecast["pnl"]["result"]) == Decimal("-159.22")
+            assert Decimal(forecast["pnl"]["balance_after_result"]) == Decimal("515.78")
+            assert _game_payload(cfo.get(first.act_path), credentials) == expected_first
+        assert updated_forecasts[0] == updated_forecasts[1]
+        assert expected_first["balance"] == "675.00"
+
+        control = second.actors["cfo"]
+        control_snapshot = _game_payload(control.get(second.act_path), credentials)
+        assert control_snapshot == initial[second.session_id]
+        assert control_snapshot["starting_bonus"]["available"] is True
+        assert (
+            _game_payload(
+                control.post(f"{second.act_path}/marketing/preview", json=scenario),
+                credentials,
+            )
+            == baseline[second.session_id]
+        )
+        assert (
+            _game_payload(control.get(second.act_path), credentials)
+            == initial[second.session_id]
+        )
+        assert random.call_args_list == [call(10), call(10)]
+
+    # All setup and actions used HTTP. Independently verify committed state
+    # through a new engine, using SELECT only after the clients have closed.
+    engine = create_database_engine(migrated_database)
+    try:
+        with engine.connect() as connection:
+            rows = (
+                connection.execute(
+                    select(ActOneState.__table__, GameSession.status)
+                    .join(GameSession, GameSession.id == ActOneState.session_id)
+                    .where(
+                        ActOneState.session_id.in_(
+                            [UUID(team.session_id) for team in teams]
+                        )
+                    )
+                )
+                .mappings()
+                .all()
+            )
+    finally:
+        engine.dispose()
+    stored = {str(row["session_id"]): row for row in rows}
+    assert set(stored) == {first.session_id, second.session_id}
+    for team, expected in (
+        (first, expected_first),
+        (second, initial[second.session_id]),
+    ):
+        state = stored[team.session_id]
+        assert state["status"] == "act_one"
+        assert state["started_at"] == datetime.fromisoformat(expected["started_at"])
+        assert state["balance"] == Decimal("675.00")
+        for field in (
+            "clients",
+            "action_points",
+            "hiring_level",
+            "hiring_capacity",
+            "hired_development_team_grades",
+            "experiments_per_development_team",
+        ):
+            assert state[field] == expected[field]
+        assert state["starting_roll"] == 6
+        assert (
+            state["starting_bonus_available"] is expected["starting_bonus"]["available"]
+        )
+        for metric, value in expected["metrics"].items():
+            assert state[f"{metric}_position"] == value["position"]
