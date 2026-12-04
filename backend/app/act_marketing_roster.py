@@ -2,6 +2,7 @@
 
 from fastapi import HTTPException
 
+from app.marketing_scenario import AdvertisingCampaign, MarketingScenario
 from app.marketing_teams import MarketingGrade, validate_marketing_grade
 from app.models import ActOneState
 from app.strategy_tracks import (
@@ -28,6 +29,22 @@ def marketing_roster(state: ActOneState) -> dict[str, str]:
         if decision["advertising_clients"] is not None:
             roster["advertising"] = "junior"
     return roster
+
+
+def confirmed_marketing_scenario(state: ActOneState) -> MarketingScenario | None:
+    """Use the saved roster and server roll to reconstruct the campaign."""
+    decision = state.marketing_decision
+    if decision is None:
+        return None
+    roster = marketing_roster(state)
+    campaign = None
+    if decision["advertising_clients"] is not None:
+        campaign = AdvertisingCampaign(
+            grade=roster["advertising"],
+            roll=decision["advertising_roll"],
+            advertising_clients=decision["advertising_clients"],
+        )
+    return MarketingScenario((roster["seo"],) if "seo" in roster else (), campaign)
 
 
 def change_marketing_team(

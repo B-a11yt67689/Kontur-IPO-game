@@ -125,6 +125,10 @@ class ActOneState(Base):
     __tablename__ = "act_one_states"
     __table_args__ = (
         CheckConstraint(
+            "jsonb_typeof(development_work) = 'object'",
+            name="ck_act_one_states_development_work_object",
+        ),
+        CheckConstraint(
             "act_number BETWEEN 1 AND 7", name="ck_act_one_states_act_number"
         ),
         CheckConstraint("version >= 1", name="ck_act_one_states_version"),
@@ -192,6 +196,7 @@ class ActOneState(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     result: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     marketing_decision: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    development_work: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     balance: Mapped[Decimal] = mapped_column(Numeric, nullable=False)
     clients: Mapped[int] = mapped_column(Integer, nullable=False)
     action_points: Mapped[int] = mapped_column(Integer, nullable=False)

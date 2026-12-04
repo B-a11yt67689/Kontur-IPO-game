@@ -17,6 +17,10 @@ ActOneAction = Literal[
     "replace_development",
     "dismiss_development",
     "set_marketing_team",
+    "assign_development",
+    "run_experiment",
+    "use_experiment_bonus",
+    "use_infrastructure_bonus",
 ]
 ActOneCommandPhase = Literal["act_one", "act_one_completed"]
 AdvertisingClients = Annotated[int, Field(strict=True, ge=0, le=3000)]
@@ -75,6 +79,36 @@ class SetMarketingTeamCommand(CommandPayload):
     grade: MarketingGrade | None
 
 
+class AssignDevelopmentCommand(CommandPayload):
+    action: Literal["assign_development"]
+    team_id: UUID
+    target: (
+        Literal[
+            "orders_per_client",
+            "average_price",
+            "payment_conversion",
+            "retention",
+            "virality",
+            "infrastructure",
+        ]
+        | None
+    )
+
+
+class RunExperimentCommand(CommandPayload):
+    action: Literal["run_experiment"]
+    team_id: UUID
+
+
+class UseExperimentBonusCommand(CommandPayload):
+    action: Literal["use_experiment_bonus"]
+    team_id: UUID
+
+
+class UseInfrastructureBonusCommand(CommandPayload):
+    action: Literal["use_infrastructure_bonus"]
+
+
 ActOneCommand = (
     UpgradeHiringCommand
     | ApplyMetricBonusCommand
@@ -85,6 +119,10 @@ ActOneCommand = (
     | ReplaceDevelopmentCommand
     | DismissDevelopmentCommand
     | SetMarketingTeamCommand
+    | AssignDevelopmentCommand
+    | RunExperimentCommand
+    | UseExperimentBonusCommand
+    | UseInfrastructureBonusCommand
 )
 
 

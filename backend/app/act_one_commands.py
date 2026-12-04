@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.act_marketing_roster import (
     MARKETING_HIRE_COSTS,
     change_marketing_team,
+    confirmed_marketing_scenario,
     marketing_roster,
 )
 from app.act_one import (
@@ -28,9 +29,15 @@ from app.act_one_command_schemas import (
     ConfirmMarketingCommand,
 )
 from app.auth import unauthorized
+from app.development_assignments import (
+    assign_development,
+    check_development_replacement,
+    check_infrastructure_upgrade,
+    detach_development_team,
+)
 from app.development_roster import change_development_team
+from app.development_work import read_work
 from app.marketing_forecast import calculate_marketing_forecast
-from app.marketing_scenario import AdvertisingCampaign, MarketingScenario
 from app.models import (
     ActOneState,
     GameCommand,
@@ -38,7 +45,9 @@ from app.models import (
     Participant,
     RoleAssignment,
 )
+from app.product_experiments import run_experiment
 from app.strategy_tracks import advertising_limit, upgrade_track
+from app.technical_debt import apply_infrastructure_bonus, read_debt_assessment
 
 _REQUIRED_ROLE = {
     "upgrade_hiring": "people",
@@ -48,6 +57,8 @@ _REQUIRED_ROLE = {
     "replace_development": "people",
     "dismiss_development": "people",
     "set_marketing_team": "cmo",
+    "assign_development": "cto",
+    "run_experiment": "cto",
 }
 _TRACK_ROLE = {
     "reputation": "people",
@@ -77,7 +88,11 @@ def _participant_query(session_id: UUID, credential: str) -> Select[tuple[UUID]]
 def _require_actor(
     session: Session, game: GameSession, actor_id: UUID, command: ActOneCommand
 ) -> None:
-    if command.action == "apply_metric_bonus":
+    if command.action in (
+        "apply_metric_bonus",
+        "use_experiment_bonus",
+        "use_infrastructure_bonus",
+    ):
         if game.captain_participant_id != actor_id:
             raise HTTPException(status_code=403, detail="Captain required")
         return
@@ -143,24 +158,14 @@ def _confirm_marketing(state: ActOneState, command: ConfirmMarketingCommand) -> 
     }
 
 
-def _close_act(game: GameSession, state: ActOneState) -> None:
-    decision = state.marketing_decision
-    if decision is None:
+def _close_act(session: Session, game: GameSession, state: ActOneState) -> None:
+    scenario = confirmed_marketing_scenario(state)
+    if scenario is None:
         raise ActOneConflict("marketing_pending", "Marketing must be confirmed first")
-    roster = marketing_roster(state)
-    advertising = (
-        AdvertisingCampaign(
-            grade=roster["advertising"],
-            roll=decision["advertising_roll"],
-            advertising_clients=decision["advertising_clients"],
-        )
-        if decision["advertising_clients"] is not None
-        else None
-    )
-    scenario = MarketingScenario(
-        (roster["seo"],) if "seo" in roster else (), advertising
-    )
     forecast = calculate_marketing_forecast(build_act_one_snapshot(state), scenario)
+    work = read_work(state)
+    work["assessment"] = read_debt_assessment(session, state)
+    state.development_work = work
     completed_at = datetime.now(UTC)
     result = ActOneResult(
         session_id=state.session_id,
@@ -181,7 +186,7 @@ def _close_act(game: GameSession, state: ActOneState) -> None:
 
 
 def _apply_command(
-    game: GameSession, state: ActOneState, command: ActOneCommand
+    session: Session, game: GameSession, state: ActOneState, command: ActOneCommand
 ) -> bool:
     if command.action == "upgrade_hiring":
         return apply_hiring_upgrade(state)
@@ -192,19 +197,31 @@ def _apply_command(
             raise ActOneConflict(
                 "marketing_already_confirmed", "Marketing already confirmed"
             )
+        if command.track == "infrastructure":
+            check_infrastructure_upgrade(state, state.infrastructure_level + 1)
         return upgrade_track(state, command.track)
     if command.action == "hire_development":
         return change_development_team(state, "hire", command.grade, None)
     if command.action == "replace_development":
+        check_development_replacement(state, command.team_id, command.grade)
         return change_development_team(state, "replace", command.grade, command.team_id)
     if command.action == "dismiss_development":
+        detach_development_team(state, command.team_id)
         return change_development_team(state, "dismiss", None, command.team_id)
     if command.action == "set_marketing_team":
         return change_marketing_team(state, command.direction, command.grade)
+    if command.action == "assign_development":
+        return assign_development(state, command.team_id, command.target)
+    if command.action == "run_experiment":
+        return run_experiment(state, command.team_id)
+    if command.action == "use_experiment_bonus":
+        return run_experiment(state, command.team_id, bonus=True)
+    if command.action == "use_infrastructure_bonus":
+        return apply_infrastructure_bonus(state)
     if command.action == "confirm_marketing":
         _confirm_marketing(state, command)
     else:
-        _close_act(game, state)
+        _close_act(session, game, state)
     return True
 
 
@@ -239,7 +256,7 @@ def execute_act_one_command(
             raise ActOneConflict("act_not_active", "Act one is not active")
 
         try:
-            applied = _apply_command(game, state, command)
+            applied = _apply_command(session, game, state, command)
         except HTTPException as error:
             if error.status_code != 409:
                 raise

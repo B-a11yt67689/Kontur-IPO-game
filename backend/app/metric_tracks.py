@@ -28,6 +28,8 @@ _TRACKS = {
     }.items()
 }
 
+METRIC_CODES = frozenset(_TRACKS)
+
 
 def get_metric_value(code: str, position: int) -> Decimal:
     """Look up a product metric at a position from 1 to 20 inclusive."""

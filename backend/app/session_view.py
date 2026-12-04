@@ -9,19 +9,30 @@ from sqlalchemy import and_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, aliased
 
-from app.act_marketing_roster import MARKETING_HIRE_COSTS, marketing_roster
+from app.act_marketing_roster import (
+    MARKETING_HIRE_COSTS,
+    confirmed_marketing_scenario,
+    marketing_roster,
+)
 from app.act_one import (
     build_act_one_snapshot,
     participant_digest,
 )
 from app.act_one_command_schemas import ActOneResult
-from app.act_one_schemas import ActOneSnapshot
+from app.act_one_schemas import ActOneSnapshot, MarketingResultSchema
 from app.auth import unauthorized
 from app.database import create_database_engine, transaction
+from app.development_assignments import (
+    check_infrastructure_upgrade,
+    infrastructure_assignment_cost,
+)
 from app.development_roster import development_teams
+from app.development_work import read_work
+from app.marketing_scenario import calculate_marketing_scenario
 from app.models import ActOneState, GameSession, Participant, RoleAssignment
 from app.schemas import LobbyParticipant, PreparationRoles, RoleCode
-from app.strategy_tracks import track_snapshot
+from app.strategy_tracks import experiment_limits, track_snapshot
+from app.technical_debt import read_debt_assessment
 
 SessionPhase = Literal["lobby", "preparation", "act_one", "act_one_completed"]
 SessionAction = Literal[
@@ -40,6 +51,10 @@ SessionAction = Literal[
     "replace_development",
     "dismiss_development",
     "set_marketing_team",
+    "assign_development",
+    "run_experiment",
+    "use_experiment_bonus",
+    "use_infrastructure_bonus",
 ]
 
 
@@ -64,6 +79,10 @@ class SessionStateView(BaseModel):
     development_teams: list[dict[str, str]]
     marketing_roster: dict[str, str]
     marketing_hire_costs: dict[str, dict[str, int]]
+    marketing_actual: MarketingResultSchema | None
+    development_work: dict[str, JsonValue] | None
+    technical_debt: dict[str, JsonValue] | None
+    infrastructure_assignment_costs: dict[str, int | None] | None
 
 
 def _available_actions(
@@ -85,6 +104,23 @@ def _available_actions(
         return []
 
     actions: list[SessionAction] = []
+    work = read_work(state)
+    teams = development_teams(state)
+    used_teams = {experiment["team_id"] for experiment in work["experiments"]}
+    has_unlocked_team = any(team["team_id"] not in used_teams for team in teams)
+    eligible = []
+    quotas = experiment_limits(state.process_level)
+    for team in teams:
+        team_id = team["team_id"]
+        target = work["assignments"].get(team_id)
+        if target is None or target == "infrastructure":
+            continue
+        if getattr(snapshot.metrics, target).position < 20:
+            used = sum(
+                row["team_id"] == team_id and not row["bonus"]
+                for row in work["experiments"]
+            )
+            eligible.append(used < quotas[team["grade"]])
 
     def can_upgrade(track: str) -> bool:
         next_step = strategies[track]["next"]
@@ -97,13 +133,17 @@ def _available_actions(
             actions.append("upgrade_reputation")
         if len(state.hired_development_team_grades) < state.hiring_capacity:
             actions.append("hire_development")
-        if state.hired_development_team_grades:
+        if has_unlocked_team:
             actions.extend(("replace_development", "dismiss_development"))
     if role == "cto":
         if can_upgrade("process"):
             actions.append("upgrade_process")
         if can_upgrade("infrastructure"):
             actions.append("upgrade_infrastructure")
+        if has_unlocked_team:
+            actions.append("assign_development")
+        if any(eligible):
+            actions.append("run_experiment")
 
     bonus = snapshot.starting_bonus
     if (
@@ -113,6 +153,10 @@ def _available_actions(
         and getattr(snapshot.metrics, bonus.code).position < 20
     ):
         actions.append("apply_metric_bonus")
+    if is_captain and bonus.available and bonus.roll == 7 and eligible:
+        actions.append("use_experiment_bonus")
+    if is_captain and bonus.available and bonus.roll == 8:
+        actions.append("use_infrastructure_bonus")
 
     if role == "cmo" and state.marketing_decision is None:
         actions.extend(("confirm_marketing", "set_marketing_team"))
@@ -205,6 +249,28 @@ def _read_session_state(
     state = game.ActOneState
     snapshot = build_act_one_snapshot(state) if state is not None else None
     strategies = track_snapshot(state) if state is not None else None
+    work = read_work(state) if state is not None else None
+    assessment = None
+    actual = None
+    assignment_costs = None
+    if state is not None:
+        next_infrastructure = strategies["infrastructure"]["next"]
+        if next_infrastructure is not None and next_infrastructure["available"]:
+            try:
+                check_infrastructure_upgrade(state, next_infrastructure["level"])
+            except HTTPException:
+                next_infrastructure["available"] = False
+                next_infrastructure["blocked_by_assignments"] = True
+        assessment = read_debt_assessment(session, state)
+        scenario = confirmed_marketing_scenario(state)
+        if scenario is not None:
+            actual = MarketingResultSchema.model_validate(
+                calculate_marketing_scenario(state.act_number, scenario)
+            )
+        assignment_costs = {
+            grade: infrastructure_assignment_cost(state, grade)
+            for grade in ("junior", "middle", "senior")
+        }
 
     return SessionStateView(
         session_id=session_id,
@@ -230,4 +296,8 @@ def _read_session_state(
         development_teams=development_teams(state) if state is not None else [],
         marketing_roster=marketing_roster(state) if state is not None else {},
         marketing_hire_costs=MARKETING_HIRE_COSTS,
+        marketing_actual=actual,
+        development_work=work,
+        technical_debt=assessment,
+        infrastructure_assignment_costs=assignment_costs,
     )

@@ -99,14 +99,23 @@ def infrastructure_required(grade: str) -> int:
     return _INFRASTRUCTURE_FOR_ADVERTISING[grade]
 
 
+def infrastructure_cost(level: int, act_number: int) -> int | None:
+    if not 1 <= level <= len(_INFRASTRUCTURE_COSTS):
+        return None
+    costs = _INFRASTRUCTURE_COSTS[level - 1]
+    if not 1 <= act_number <= len(costs):
+        return None
+    return costs[act_number - 1]
+
+
 def _next_upgrade(state: "ActOneState", track: str) -> dict | None:
     level = getattr(state, f"{track}_level") + 1
     prerequisite = None
     satisfied = True
     if track == "infrastructure":
-        if level > len(_INFRASTRUCTURE_COSTS) or state.act_number == 7:
+        cost = infrastructure_cost(level, state.act_number)
+        if cost is None:
             return None
-        cost = _INFRASTRUCTURE_COSTS[level - 1][state.act_number - 1]
     else:
         rows = {
             "hiring": _HIRING,
