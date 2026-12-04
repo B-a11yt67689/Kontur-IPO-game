@@ -1,6 +1,5 @@
 """HTTP routes for the first act, independent of the application module."""
 
-import logging
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
@@ -24,9 +23,9 @@ from app.act_one_schemas import (
     PnlPreviewResult,
 )
 from app.auth import require_admin, unauthorized
+from app.session_events import publish_session_change
 
 router = APIRouter()
-logger = logging.getLogger(__name__)
 participant_bearer = HTTPBearer(auto_error=False)
 
 
@@ -50,11 +49,7 @@ async def start_first_act(
     payload: EmptyActOneCommand | None = None,
 ) -> ActOneSnapshot:
     response = await run_in_threadpool(start_act_one, session_id)
-    try:
-        await request.app.state.lobby_hub.publish(session_id)
-    except Exception:
-        # Persistence has already committed. A retry may republish the snapshot.
-        logger.warning("Lobby publication failed after act one start")
+    await publish_session_change(request, session_id)
     return response
 
 
@@ -62,30 +57,36 @@ async def start_first_act(
 def get_first_act(
     session_id: UUID, credential: str = Depends(participant_credential)
 ) -> ActOneSnapshot:
-    return read_act_one(session_id, credential)
+    return read_act_one(session_id, credential, allow_completed=True)
 
 
 @router.post(
     "/sessions/{session_id}/acts/1/hiring/upgrade", response_model=ActOneSnapshot
 )
-def upgrade_first_hiring_level(
+async def upgrade_first_hiring_level(
+    request: Request,
     session_id: UUID,
     payload: EmptyActOneCommand | None = None,
     credential: str = Depends(participant_credential),
 ) -> ActOneSnapshot:
-    return upgrade_hiring(session_id, credential)
+    response = await run_in_threadpool(upgrade_hiring, session_id, credential)
+    await publish_session_change(request, session_id)
+    return response
 
 
 @router.post(
     "/sessions/{session_id}/acts/1/starting-bonus/metric/apply",
     response_model=ActOneSnapshot,
 )
-def apply_starting_metric_bonus(
+async def apply_starting_metric_bonus(
+    request: Request,
     session_id: UUID,
     payload: EmptyActOneCommand | None = None,
     credential: str = Depends(participant_credential),
 ) -> ActOneSnapshot:
-    return apply_metric_bonus(session_id, credential)
+    response = await run_in_threadpool(apply_metric_bonus, session_id, credential)
+    await publish_session_change(request, session_id)
+    return response
 
 
 @router.post(

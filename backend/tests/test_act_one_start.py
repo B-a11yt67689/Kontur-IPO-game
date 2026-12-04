@@ -19,7 +19,14 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from alembic import command
 from app.database import create_database_engine
 from app.main import app
-from app.models import ActOneState, Base, GameSession, Participant, RoleAssignment
+from app.models import (
+    ActOneState,
+    Base,
+    GameCommand,
+    GameSession,
+    Participant,
+    RoleAssignment,
+)
 from tests.test_captain import create_session, join_session, wait_for_blocked_request
 from tests.test_roles import claim_role, participant_headers, start_preparation
 
@@ -81,7 +88,8 @@ def stored_state(engine: Engine, session_id: str):
         return (
             connection.execute(
                 select(ActOneState.__table__).where(
-                    ActOneState.session_id == UUID(session_id)
+                    ActOneState.session_id == UUID(session_id),
+                    ActOneState.act_number == 1,
                 )
             )
             .mappings()
@@ -159,6 +167,7 @@ def test_start_commits_bonus_and_returns_current_snapshot_on_retry(
 
     # A new connection observes both writes before the HTTP success is returned.
     state = stored_state(engine, session_id)
+    assert state["version"] == 1
     assert state["balance"] == Decimal("675.00")
     assert state["action_points"] == points
     assert state["clients"] == clients
@@ -465,6 +474,9 @@ def _valid_state_values(session_id):
 @pytest.mark.parametrize(
     "changes, constraint",
     [
+        ({"act_number": 0}, "ck_act_one_states_act_number"),
+        ({"act_number": 8}, "ck_act_one_states_act_number"),
+        ({"version": 0}, "ck_act_one_states_version"),
         ({"clients": -1}, "ck_act_one_states_clients"),
         ({"action_points": -1}, "ck_act_one_states_action_points"),
         ({"experiments_per_development_team": 0}, "ck_act_one_states_experiments"),
@@ -506,17 +518,26 @@ def test_act_state_schema_primary_key_and_session_delete_cascade(client, engine)
             == []
         )
         assert inspector.get_pk_constraint("act_one_states")["constrained_columns"] == [
-            "session_id"
+            "session_id",
+            "act_number",
         ]
         columns = {
             column["name"]: column for column in inspector.get_columns("act_one_states")
         }
-        assert all(not column["nullable"] for column in columns.values())
+        assert {name for name, column in columns.items() if column["nullable"]} == {
+            "completed_at",
+            "result",
+            "marketing_decision",
+        }
         assert columns["started_at"]["type"].timezone
+        assert columns["completed_at"]["type"].timezone
         foreign = inspector.get_foreign_keys("act_one_states")[0]
         assert foreign["referred_table"] == "game_sessions"
         assert foreign["options"]["ondelete"] == "CASCADE"
         connection.execute(ActOneState.__table__.insert().values(**values))
+        connection.execute(
+            ActOneState.__table__.insert().values(**values, act_number=7)
+        )
     with pytest.raises(IntegrityError) as rejected, engine.begin() as connection:
         connection.execute(ActOneState.__table__.insert().values(**values))
     assert rejected.value.orig.diag.constraint_name == "act_one_states_pkey"
@@ -524,7 +545,14 @@ def test_act_state_schema_primary_key_and_session_delete_cascade(client, engine)
         connection.execute(
             GameSession.__table__.delete().where(GameSession.id == session_id)
         )
-    assert stored_state(engine, str(session_id)) is None
+        assert (
+            connection.execute(
+                select(ActOneState.act_number).where(
+                    ActOneState.session_id == session_id
+                )
+            ).all()
+            == []
+        )
 
 
 def test_act_state_migration_preserves_preparation_data(migrated_database, engine):
@@ -607,7 +635,7 @@ def test_act_state_migration_preserves_preparation_data(migrated_database, engin
         command.upgrade(config, "head")
 
 
-def test_metric_positions_migration_preserves_existing_act(engine):
+def test_metric_positions_and_act_history_migrations_preserve_existing_act(engine):
     config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
     session_id = uuid4()
     command.downgrade(config, "0006_act_one_states")
@@ -634,9 +662,31 @@ def test_metric_positions_migration_preserves_existing_act(engine):
             )
 
         command.upgrade(config, "0007_metric_positions")
+        with engine.begin() as connection:
+            legacy = Table("act_one_states", MetaData(), autoload_with=connection)
+            legacy_row = legacy.c.session_id == session_id
+            assert connection.execute(
+                select(legacy).where(legacy_row)
+            ).mappings().one() == {
+                **before,
+                **dict.fromkeys(POSITION_COLUMNS, 1),
+            }
+            track_positions = dict(
+                zip(POSITION_COLUMNS, (3, 7, 9, 16, 20), strict=True)
+            )
+            connection.execute(
+                legacy.update().where(legacy_row).values(**track_positions)
+            )
+
+        command.upgrade(config, "0008_act_history")
         assert stored_state(engine, str(session_id)) == {
             **before,
-            **dict.fromkeys(POSITION_COLUMNS, 1),
+            **track_positions,
+            "act_number": 1,
+            "version": 1,
+            "completed_at": None,
+            "result": None,
+            "marketing_decision": None,
         }
 
         command.downgrade(config, "0006_act_one_states")
@@ -652,3 +702,130 @@ def test_metric_positions_migration_preserves_existing_act(engine):
             assert after == before
     finally:
         command.upgrade(config, "head")
+
+
+def test_first_act_routes_use_the_first_row_in_history(client, engine, prepared_team):
+    session_id, members = prepared_team
+    first = client.post(start_path(session_id))
+    assert first.status_code == 200
+    history = ActOneState.__table__
+    values = {
+        **_valid_state_values(UUID(session_id)),
+        "act_number": 2,
+        "action_points": 13,
+    }
+    with engine.begin() as connection:
+        connection.execute(history.insert().values(**values))
+    try:
+        snapshot = client.get(
+            f"/sessions/{session_id}/acts/1", headers=participant_headers(members[0])
+        )
+        assert snapshot.status_code == 200
+        assert (
+            snapshot.json()
+            == client.post(start_path(session_id)).json()
+            == first.json()
+        )
+    finally:
+        with engine.begin() as connection:
+            connection.execute(
+                history.delete().where(
+                    ActOneState.session_id == UUID(session_id),
+                    ActOneState.act_number == 2,
+                )
+            )
+
+
+@pytest.mark.parametrize(
+    "history_fields",
+    [
+        {"act_number": 2},
+        {"completed_at": datetime.fromisoformat("2026-12-04T00:00:00+00:00")},
+        {"result": {"balance": "267.45"}},
+        {"marketing_decision": {"seo_team_grades": []}},
+    ],
+)
+def test_downgrade_rejects_history_it_cannot_preserve(engine, history_fields):
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    session_id = uuid4()
+    history = ActOneState.__table__
+    with engine.begin() as connection:
+        connection.execute(
+            GameSession.__table__.insert().values(id=session_id, name="team")
+        )
+        connection.execute(
+            history.insert().values(**_valid_state_values(session_id), **history_fields)
+        )
+    try:
+        with pytest.raises(IntegrityError) as rejected:
+            command.downgrade(config, "0007_metric_positions")
+        assert rejected.value.orig.diag.constraint_name == (
+            "ck_act_one_states_downgrade_compatible"
+        )
+        with engine.connect() as connection:
+            row = (
+                connection.execute(
+                    select(history).where(ActOneState.session_id == session_id)
+                )
+                .mappings()
+                .one()
+            )
+            assert all(row[field] == value for field, value in history_fields.items())
+    finally:
+        with engine.begin() as connection:
+            connection.execute(
+                GameSession.__table__.delete().where(GameSession.id == session_id)
+            )
+
+
+def test_downgrade_preserves_command_receipt_for_active_act(engine):
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    session_id, participant_id, command_id = uuid4(), uuid4(), uuid4()
+    response = {"version": 2}
+    with engine.begin() as connection:
+        connection.execute(
+            GameSession.__table__.insert().values(
+                id=session_id, name="team", status="act_one"
+            )
+        )
+        connection.execute(
+            Participant.__table__.insert().values(
+                id=participant_id,
+                session_id=session_id,
+                display_name="actor",
+                credential_digest="a" * 64,
+            )
+        )
+        connection.execute(
+            ActOneState.__table__.insert().values(**_valid_state_values(session_id))
+        )
+        connection.execute(
+            GameCommand.__table__.insert().values(
+                session_id=session_id,
+                participant_id=participant_id,
+                command_id=command_id,
+                request={"kind": "upgrade_hiring"},
+                response=response,
+            )
+        )
+    try:
+        with pytest.raises(IntegrityError) as rejected:
+            command.downgrade(config, "0007_metric_positions")
+        assert (
+            rejected.value.orig.diag.constraint_name
+            == "ck_game_commands_downgrade_empty"
+        )
+        with engine.connect() as connection:
+            assert (
+                connection.scalar(
+                    select(GameCommand.response).where(
+                        GameCommand.command_id == command_id
+                    )
+                )
+                == response
+            )
+    finally:
+        with engine.begin() as connection:
+            connection.execute(
+                GameSession.__table__.delete().where(GameSession.id == session_id)
+            )

@@ -124,6 +124,10 @@ def _metric_position(code: str) -> MappedColumn[int]:
 class ActOneState(Base):
     __tablename__ = "act_one_states"
     __table_args__ = (
+        CheckConstraint(
+            "act_number BETWEEN 1 AND 7", name="ck_act_one_states_act_number"
+        ),
+        CheckConstraint("version >= 1", name="ck_act_one_states_version"),
         CheckConstraint("clients >= 0", name="ck_act_one_states_clients"),
         CheckConstraint("action_points >= 0", name="ck_act_one_states_action_points"),
         CheckConstraint(
@@ -150,11 +154,18 @@ class ActOneState(Base):
     session_id: Mapped[UUID] = mapped_column(
         Uuid, ForeignKey("game_sessions.id", ondelete="CASCADE"), primary_key=True
     )
+    act_number: Mapped[int] = mapped_column(
+        Integer, primary_key=True, server_default=text("1")
+    )
+    version: Mapped[int] = mapped_column(Integer, server_default=text("1"))
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
         server_default=text("CURRENT_TIMESTAMP"),
     )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    result: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    marketing_decision: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     balance: Mapped[Decimal] = mapped_column(Numeric, nullable=False)
     clients: Mapped[int] = mapped_column(Integer, nullable=False)
     action_points: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -173,3 +184,21 @@ class ActOneState(Base):
     payment_conversion_position: Mapped[int] = _metric_position("payment_conversion")
     retention_position: Mapped[int] = _metric_position("retention")
     virality_position: Mapped[int] = _metric_position("virality")
+
+
+class GameCommand(Base):
+    __tablename__ = "game_commands"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["session_id", "participant_id"],
+            ["participants.session_id", "participants.id"],
+            name="fk_game_commands_participant",
+            ondelete="CASCADE",
+        ),
+    )
+
+    session_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    participant_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    command_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    request: Mapped[dict] = mapped_column(JSONB(none_as_null=True))
+    response: Mapped[dict] = mapped_column(JSONB(none_as_null=True))

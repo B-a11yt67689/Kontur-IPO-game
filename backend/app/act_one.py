@@ -143,8 +143,8 @@ def start_act_one(session_id: UUID) -> ActOneSnapshot:
     """Create the act once or return its current committed state on a retry."""
     with act_one_transaction() as session:
         game = locked_game(session, session_id)
-        state = session.get(ActOneState, session_id)
-        if game.status == "act_one":
+        state = session.get(ActOneState, (session_id, 1))
+        if game.status in ("act_one", "act_one_completed"):
             if state is None:
                 raise HTTPException(status_code=409, detail="Act one state missing")
         elif game.status == "preparation":
@@ -165,6 +165,7 @@ def start_act_one(session_id: UUID) -> ActOneSnapshot:
             bonus = resolve_starting_roll(secrets.randbelow(10) + 1)
             state = ActOneState(
                 session_id=session_id,
+                act_number=1,
                 balance=baseline.balance,
                 clients=baseline.clients + bonus.client_bonus,
                 action_points=baseline.available_action_points
@@ -188,7 +189,11 @@ def start_act_one(session_id: UUID) -> ActOneSnapshot:
 
 
 def read_act_one(
-    session_id: UUID, credential: str, *, required_role: RoleCode | None = None
+    session_id: UUID,
+    credential: str,
+    *,
+    required_role: RoleCode | None = None,
+    allow_completed: bool = False,
 ) -> ActOneSnapshot:
     """Authorize membership and read the act from one PostgreSQL snapshot."""
     actor = (
@@ -202,7 +207,10 @@ def read_act_one(
             ActOneState,
             actor.with_only_columns(RoleAssignment.role_code).scalar_subquery(),
         )
-        .outerjoin(ActOneState, ActOneState.session_id == GameSession.id)
+        .outerjoin(
+            ActOneState,
+            and_(ActOneState.session_id == GameSession.id, ActOneState.act_number == 1),
+        )
         .where(GameSession.id == session_id, actor.exists())
     )
     with act_one_transaction() as session:
@@ -212,7 +220,10 @@ def read_act_one(
         status, state, role_code = row
         if required_role is not None:
             _require_role(role_code, required_role)
-        if status != "act_one" or state is None:
+        readable_phases = (
+            ("act_one", "act_one_completed") if allow_completed else ("act_one",)
+        )
+        if status not in readable_phases or state is None:
             raise HTTPException(status_code=409, detail="Act one is not available")
         response = build_act_one_snapshot(state)
     return response
@@ -269,6 +280,18 @@ def preview_act_one_marketing(
     return MarketingPreviewResult.model_validate(result)
 
 
+def apply_hiring_upgrade(state: ActOneState) -> bool:
+    """Apply a hiring upgrade to the locked act state once."""
+    if state.hiring_level != 0:
+        return False
+    if state.action_points < FIRST_HIRING_UPGRADE_COST:
+        raise HTTPException(status_code=409, detail="Not enough action points")
+    state.action_points -= FIRST_HIRING_UPGRADE_COST
+    state.hiring_level = 1
+    state.hiring_capacity = 3
+    return True
+
+
 def upgrade_hiring(session_id: UUID, credential: str) -> ActOneSnapshot:
     """Buy capacity 2 -> 3 once; actual teams and other resources stay intact."""
     with act_one_transaction() as session:
@@ -278,18 +301,30 @@ def upgrade_hiring(session_id: UUID, credential: str) -> ActOneSnapshot:
             raise HTTPException(status_code=409, detail="Act one is not available")
         # Load state only after waiting for the shared game lock, so a queued
         # request observes committed resources rather than a stale ORM object.
-        state = session.get(ActOneState, session_id)
+        state = session.get(ActOneState, (session_id, 1))
         if state is None:
             raise HTTPException(status_code=409, detail="Act one state missing")
-        if state.hiring_level == 0:
-            if state.action_points < FIRST_HIRING_UPGRADE_COST:
-                raise HTTPException(status_code=409, detail="Not enough action points")
-            state.action_points -= FIRST_HIRING_UPGRADE_COST
-            state.hiring_level = 1
-            state.hiring_capacity = 3
+        if apply_hiring_upgrade(state):
+            state.version += 1
             session.flush()
         response = build_act_one_snapshot(state)
     return response
+
+
+def apply_starting_metric(state: ActOneState) -> bool:
+    """Apply the saved roll's bonus to the locked act state once."""
+    bonus = resolve_starting_roll(state.starting_roll)
+    if not 2 <= bonus.roll <= 6:
+        raise HTTPException(status_code=409, detail="No starting metric bonus")
+    if not state.starting_bonus_available:
+        return False
+    position_field = f"{bonus.code}_position"
+    position = getattr(state, position_field)
+    if position == 20:
+        raise HTTPException(status_code=409, detail="Metric at maximum position")
+    setattr(state, position_field, position + 1)
+    state.starting_bonus_available = False
+    return True
 
 
 def apply_metric_bonus(session_id: UUID, credential: str) -> ActOneSnapshot:
@@ -308,22 +343,12 @@ def apply_metric_bonus(session_id: UUID, credential: str) -> ActOneSnapshot:
             raise HTTPException(status_code=403, detail="Captain required")
         if game.status != "act_one":
             raise HTTPException(status_code=409, detail="Act one is not available")
-        state = session.get(ActOneState, session_id)
+        state = session.get(ActOneState, (session_id, 1))
         if state is None:
             raise HTTPException(status_code=409, detail="Act one state missing")
 
-        bonus = resolve_starting_roll(state.starting_roll)
-        if not 2 <= bonus.roll <= 6:
-            raise HTTPException(status_code=409, detail="No starting metric bonus")
-        if state.starting_bonus_available:
-            position_field = f"{bonus.code}_position"
-            position = getattr(state, position_field)
-            if position == 20:
-                raise HTTPException(
-                    status_code=409, detail="Metric at maximum position"
-                )
-            setattr(state, position_field, position + 1)
-            state.starting_bonus_available = False
+        if apply_starting_metric(state):
+            state.version += 1
             session.flush()
         response = build_act_one_snapshot(state)
     return response

@@ -68,6 +68,7 @@ def test_advances_only_saved_metric_and_retry_reads_current_state(
     assert response.json() == expected
     assert dict(stored_state(engine, session_id)) == {
         **before,
+        "version": before["version"] + 1,
         field: 20,
         "starting_bonus_available": False,
     }
@@ -86,6 +87,7 @@ def test_advances_only_saved_metric_and_retry_reads_current_state(
     assert retry.status_code == retry_null.status_code == read.status_code == 200
     assert retry.json() == retry_null.json() == read.json() == purchased.json()
     assert retry.json()["metrics"] == expected["metrics"]
+    assert stored_state(engine, session_id)["version"] == before["version"] + 2
 
 
 @pytest.mark.parametrize("roll", [1, 7, 8, 9, 10])

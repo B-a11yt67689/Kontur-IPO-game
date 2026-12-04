@@ -66,6 +66,7 @@ def test_purchase_preserves_other_resources_and_survives_reconnect_and_start_ret
     after = stored_state(engine, session_id)
     assert dict(after) == {
         **before,
+        "version": before["version"] + 1,
         "action_points": action_points,
         "hiring_level": 1,
         "hiring_capacity": 3,
@@ -81,6 +82,7 @@ def test_purchase_preserves_other_resources_and_survives_reconnect_and_start_ret
     start_retry = client.post(start_path(session_id))
     assert start_retry.status_code == 200
     assert start_retry.json() == expected
+    assert stored_state(engine, session_id)["version"] == after["version"]
     random.assert_called_once_with(10)
 
 

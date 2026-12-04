@@ -20,6 +20,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.websockets import WebSocketDisconnect
 
 from app.act_one_api import router as act_one_router
+from app.act_one_commands_api import router as act_one_commands_router
 from app.auth import login_token, require_admin, unauthorized
 from app.database import create_database_engine, transaction
 from app.dev_cors import configure_dev_cors
@@ -50,6 +51,8 @@ from app.schemas import (
     SessionCreate,
     SessionCreated,
 )
+from app.session_events import publish_session_change
+from app.session_view_api import router as session_view_router
 
 
 def _get_lobby_snapshot(
@@ -294,6 +297,8 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(lifespan=lifespan)
 configure_dev_cors(app)
 app.include_router(act_one_router)
+app.include_router(act_one_commands_router)
+app.include_router(session_view_router)
 participant_bearer = HTTPBearer(auto_error=False)
 
 
@@ -310,6 +315,7 @@ async def safe_validation(
     if getattr(route, "path", None) in {
         "/sessions/{session_id}/acts/1/start",
         "/sessions/{session_id}/acts/1/hiring/upgrade",
+        "/sessions/{session_id}/acts/1/commands",
         "/sessions/{session_id}/acts/1/pnl/preview",
         "/sessions/{session_id}/acts/1/marketing/preview",
     }:
@@ -395,7 +401,7 @@ def _start_preparation(session_id: UUID) -> SessionCreated:
 async def start_preparation(request: Request, session_id: UUID) -> SessionCreated:
     """Start preparation once and publish its snapshot on every successful retry."""
     response = await run_in_threadpool(_start_preparation, session_id)
-    await request.app.state.lobby_hub.publish(session_id)
+    await publish_session_change(request, session_id)
     return response
 
 
@@ -479,12 +485,7 @@ def get_preparation(
     )
 
 
-@app.put(
-    "/sessions/{session_id}/preparation/captain",
-    response_model=CaptainAssigned,
-    dependencies=[Depends(require_admin)],
-)
-def assign_captain(session_id: UUID, payload: CaptainAssign) -> CaptainAssigned:
+def _assign_captain(session_id: UUID, payload: CaptainAssign) -> CaptainAssigned:
     """Assign a joined participant while the session is in preparation."""
     try:
         engine = create_database_engine()
@@ -525,21 +526,26 @@ def assign_captain(session_id: UUID, payload: CaptainAssign) -> CaptainAssigned:
 
 
 @app.put(
-    "/sessions/{session_id}/preparation/roles/{role_code}",
-    response_model=RoleAssigned,
+    "/sessions/{session_id}/preparation/captain",
+    response_model=CaptainAssigned,
+    dependencies=[Depends(require_admin)],
 )
-def assign_role(
+async def assign_captain(
+    request: Request, session_id: UUID, payload: CaptainAssign
+) -> CaptainAssigned:
+    response = await run_in_threadpool(_assign_captain, session_id, payload)
+    await publish_session_change(request, session_id)
+    return response
+
+
+def _assign_role(
     session_id: UUID,
     role_code: RoleCode,
     payload: RoleAssign,
-    credentials: HTTPAuthorizationCredentials | None = Depends(participant_bearer),
+    credential: str,
 ) -> RoleAssigned:
     """Let a joined participant claim their own role during preparation."""
-    if credentials is None:
-        raise unauthorized()
-    credential_digest = hashlib.sha256(
-        credentials.credentials.encode("utf-8")
-    ).hexdigest()
+    credential_digest = hashlib.sha256(credential.encode("utf-8")).hexdigest()
     try:
         engine = create_database_engine()
         try:
@@ -606,6 +612,26 @@ def assign_role(
         ) from None
 
 
+@app.put(
+    "/sessions/{session_id}/preparation/roles/{role_code}",
+    response_model=RoleAssigned,
+)
+async def assign_role(
+    request: Request,
+    session_id: UUID,
+    role_code: RoleCode,
+    payload: RoleAssign,
+    credentials: HTTPAuthorizationCredentials | None = Depends(participant_bearer),
+) -> RoleAssigned:
+    if credentials is None:
+        raise unauthorized()
+    response = await run_in_threadpool(
+        _assign_role, session_id, role_code, payload, credentials.credentials
+    )
+    await publish_session_change(request, session_id)
+    return response
+
+
 def _join_participant(session_id: UUID, payload: ParticipantJoin) -> ParticipantJoined:
     credential = secrets.token_urlsafe(32)
     credential_digest = hashlib.sha256(credential.encode("utf-8")).hexdigest()
@@ -646,11 +672,7 @@ async def join_session(
 ) -> ParticipantJoined:
     """Create distinct membership and publish the committed lobby update."""
     response = await run_in_threadpool(_join_participant, session_id, payload)
-    try:
-        await request.app.state.lobby_hub.publish(session_id)
-    except HTTPException:
-        # Membership is already committed; reconnecting still returns its state.
-        pass
+    await publish_session_change(request, session_id)
     return response
 
 
