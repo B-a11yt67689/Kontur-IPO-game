@@ -77,6 +77,19 @@ def test_financial_forecast_acceptance_example(snapshot, scenario):
     )
 
 
+def test_forecast_preserves_cents_with_large_advertising_traffic(snapshot):
+    scenario = MarketingScenario(["junior"], AdvertisingCampaign("junior", 11, 10**28))
+
+    forecast = calculate_marketing_forecast(snapshot, scenario)
+
+    assert forecast.pnl.gross_revenue == Decimal("1368000000000000000000000091.20")
+    assert forecast.pnl.total_cogs == Decimal("720000000000000000000000048.0")
+    assert forecast.pnl.result == Decimal("-652000000000000000000000406.80")
+    assert forecast.pnl.balance_after_result == Decimal(
+        "-651999999999999999999999731.80"
+    )
+
+
 @pytest.mark.parametrize(
     ("traffic", "clients", "operating_costs", "result", "balance"),
     [

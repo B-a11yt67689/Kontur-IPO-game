@@ -1,5 +1,5 @@
 from dataclasses import FrozenInstanceError, astuple, replace
-from decimal import Decimal
+from decimal import Decimal, Inexact, InvalidOperation, localcontext
 
 import pytest
 
@@ -150,6 +150,21 @@ def test_fractional_values_are_not_rounded_to_cents(inputs):
     )
 
 
+def test_precision_covers_small_amounts_without_changing_caller_context(inputs):
+    with localcontext(prec=4) as caller:
+        caller.clear_flags()
+        caller.traps[Inexact] = True
+        pnl = calculate_act_pnl(
+            replace(inputs, advertising_budget=Decimal("0.00000000000000000001"))
+        )
+
+        assert caller.prec == 4
+        assert not any(caller.flags.values())
+
+    assert pnl.result == Decimal("-140.86000000000000000001")
+    assert pnl.balance_after_result == Decimal("534.13999999999999999999")
+
+
 def test_zero_prices_orders_and_payroll_are_valid(inputs):
     pnl = calculate_act_pnl(
         replace(inputs, **{name: Decimal("0") for name in DECIMAL_FIELDS})
@@ -217,6 +232,11 @@ def test_act_number_must_be_in_range(inputs, act):
 def test_clients_cannot_be_negative(inputs):
     with pytest.raises(ValueError, match="clients"):
         replace(inputs, clients=-1)
+
+
+def test_pnl_rejects_alignment_beyond_precision_budget(inputs):
+    with pytest.raises(InvalidOperation, match="available decimal precision"):
+        calculate_act_pnl(replace(inputs, advertising_budget=Decimal("1E-20000")))
 
 
 @pytest.mark.parametrize("value", [None, {}, 1, True])

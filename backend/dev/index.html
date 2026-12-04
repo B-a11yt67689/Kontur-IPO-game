@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Локальная проверка IPO</title>
+<main>
+  <h1>Локальная проверка IPO</h1>
+  <form id="login" hidden>
+    <label>Логин <input name="username" autocomplete="username" required></label>
+    <label>Пароль <input name="password" type="password" autocomplete="current-password" required></label>
+    <button>Войти</button>
+  </form>
+  <form id="create" hidden>
+    <label>Название сессии <input name="name" maxlength="255" required></label>
+    <button>Создать сессию</button>
+  </form>
+  <p id="invitation" hidden>
+    <label>Приглашение <input id="invite-url" type="url" size="64" readonly></label>
+    <button id="copy">Скопировать</button>
+  </p>
+  <form id="join" hidden>
+    <label>Имя участника <input name="display_name" maxlength="255" required></label>
+    <button>Подключиться</button>
+  </form>
+  <p id="status" role="status"></p>
+  <p id="socket-status" role="status"></p>
+  <ul id="participants" aria-label="Участники"></ul>
+</main>
+<script type="module">
+  const apiBase = "http://127.0.0.1:8000";
+  const websocketBase = "ws://127.0.0.1:8000";
+  const sessionId = new URLSearchParams(window.location.search).get("session");
+  const login = document.querySelector("#login");
+  const create = document.querySelector("#create");
+  const join = document.querySelector("#join");
+  const status = document.querySelector("#status");
+  let adminToken;
+
+  async function request(path, { body, token, method = "GET" } = {}) {
+    const headers = new Headers();
+    if (body !== undefined) headers.set("Content-Type", "application/json");
+    if (token) headers.set("Authorization", `Bearer ${token}`);
+    const response = await fetch(apiBase + path, { method, headers, body: JSON.stringify(body) });
+    if (!response.ok) throw new Error(`Ошибка API (HTTP ${response.status})`);
+    return response.json();
+  }
+
+  function onSubmit(form, action) {
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const button = event.submitter;
+      status.textContent = "";
+      button.disabled = true;
+      try {
+        await action(Object.fromEntries(new FormData(form)));
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        button.disabled = false;
+      }
+    });
+  }
+
+  function render(snapshot) {
+    const participants = snapshot.participants.map(({ display_name }) => {
+      const row = document.createElement("li");
+      row.textContent = display_name;
+      return row;
+    });
+    document.querySelector("#participants").replaceChildren(...participants);
+  }
+
+  if (sessionId === null) {
+    login.hidden = false;
+    onSubmit(login, async (body) => {
+      const result = await request("/auth/login", { method: "POST", body });
+      adminToken = result.access_token;
+      login.reset();
+      login.hidden = true;
+      create.hidden = false;
+      status.textContent = "Вход выполнен";
+    });
+    const invite = document.querySelector("#invite-url");
+    onSubmit(create, async (body) => {
+      const session = await request("/sessions", { method: "POST", body, token: adminToken });
+      const url = new URL(window.location.href);
+      url.searchParams.set("session", session.id);
+      invite.value = url.href;
+      document.querySelector("#invitation").hidden = false;
+      status.textContent = "Сессия создана";
+    });
+    document.querySelector("#copy").addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(invite.value);
+        status.textContent = "Приглашение скопировано";
+      } catch {
+        invite.select();
+        status.textContent = "Скопируйте выделенную ссылку";
+      }
+    });
+  } else if (/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(sessionId)) {
+    join.hidden = false;
+    onSubmit(join, async (body) => {
+      const path = `/sessions/${sessionId}`;
+      const participant = await request(path + "/participants", { method: "POST", body });
+      const token = participant.participant_credential;
+      join.hidden = true;
+      status.textContent = `Участник подключён: ${participant.display_name}`;
+      render(await request(path + "/lobby", { token }));
+      const { ticket } = await request(path + "/lobby/ws-ticket", { method: "POST", token });
+      const socket = new WebSocket(websocketBase + path + "/lobby/ws", [
+        "ipo-lobby-v1",
+        `ticket.${ticket}`,
+      ]);
+      const socketStatus = document.querySelector("#socket-status");
+      socketStatus.textContent = "Подключение WebSocket";
+      socket.addEventListener("open", () => { socketStatus.textContent = "WebSocket подключён"; });
+      socket.addEventListener("message", ({ data }) => { render(JSON.parse(data)); });
+      socket.addEventListener("close", () => { socketStatus.textContent = "WebSocket отключён"; });
+    });
+  } else {
+    status.textContent = "В приглашении отсутствует корректный идентификатор сессии";
+  }
+</script>
+</html>

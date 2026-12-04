@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from uuid import UUID
 from weakref import WeakValueDictionary
 
-from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -22,12 +22,21 @@ from starlette.websockets import WebSocketDisconnect
 from app.act_one_api import router as act_one_router
 from app.auth import login_token, require_admin, unauthorized
 from app.database import create_database_engine, transaction
+from app.dev_cors import configure_dev_cors
+from app.lobby_ticket import (
+    BROWSER_LOBBY_PROTOCOL,
+    LOBBY_TICKET_PREFIX,
+    LOBBY_TICKET_SECONDS,
+    create_lobby_ticket,
+    lobby_ticket_participant,
+)
 from app.models import GameSession, Participant, RoleAssignment
 from app.schemas import (
     CaptainAssign,
     CaptainAssigned,
     LobbyParticipant,
     LobbySnapshot,
+    LobbyTicket,
     LoginRequest,
     LoginResponse,
     ParticipantIdentity,
@@ -44,7 +53,10 @@ from app.schemas import (
 
 
 def _get_lobby_snapshot(
-    session_id: UUID, credential: str | None = None
+    session_id: UUID,
+    credential: str | None = None,
+    *,
+    participant_id: UUID | None = None,
 ) -> LobbySnapshot:
     credential_digest = (
         hashlib.sha256(credential.encode("utf-8")).hexdigest()
@@ -58,11 +70,16 @@ def _get_lobby_snapshot(
                 game = session.get(GameSession, session_id)
                 if game is None:
                     raise HTTPException(status_code=404, detail="Session not found")
-                if credential_digest is not None:
+                if credential_digest is not None or participant_id is not None:
+                    identity_filter = (
+                        Participant.id == participant_id
+                        if participant_id is not None
+                        else Participant.credential_digest == credential_digest
+                    )
                     participant = session.scalar(
                         select(Participant.id).where(
                             Participant.session_id == session_id,
-                            Participant.credential_digest == credential_digest,
+                            identity_filter,
                         )
                     )
                     if participant is None:
@@ -208,11 +225,13 @@ class LobbyHub:
         websocket: WebSocket,
         session_id: UUID,
         handler_task: asyncio.Task | None = None,
+        *,
+        subprotocol: str | None = None,
     ) -> tuple[SessionConnections, LobbyConnection]:
         connections = await self._session(session_id, create=True)
         assert connections is not None
         connection = LobbyConnection(websocket, handler_task)
-        await websocket.accept()
+        await websocket.accept(subprotocol=subprotocol)
         async with connections.lock:
             connections.connections[websocket] = connection
         try:
@@ -273,6 +292,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(lifespan=lifespan)
+configure_dev_cors(app)
 app.include_router(act_one_router)
 participant_bearer = HTTPBearer(auto_error=False)
 
@@ -693,6 +713,18 @@ def get_lobby(
     return _get_lobby_snapshot(session_id, credentials.credentials)
 
 
+@app.post("/sessions/{session_id}/lobby/ws-ticket", response_model=LobbyTicket)
+def issue_lobby_ticket(
+    session_id: UUID,
+    response: Response,
+    participant: ParticipantIdentity = Depends(get_my_participant),
+) -> LobbyTicket:
+    """Exchange the participant's HTTP credential for a browser lobby ticket."""
+    ticket = create_lobby_ticket(session_id, participant.id)
+    response.headers["Cache-Control"] = "no-store"
+    return LobbyTicket(ticket=ticket, expires_in=LOBBY_TICKET_SECONDS)
+
+
 def _websocket_participant_credential(websocket: WebSocket) -> str | None:
     authorization = websocket.headers.get("authorization")
     offered = [
@@ -712,22 +744,48 @@ def _websocket_participant_credential(websocket: WebSocket) -> str | None:
     return None
 
 
+def _authorize_lobby_websocket(websocket: WebSocket, session_id: UUID) -> str | None:
+    protocols = websocket.scope.get("subprotocols", [])
+    tickets = [
+        protocol.removeprefix(LOBBY_TICKET_PREFIX)
+        for protocol in protocols
+        if protocol.startswith(LOBBY_TICKET_PREFIX)
+    ]
+    if tickets or BROWSER_LOBBY_PROTOCOL in protocols:
+        if (
+            protocols.count(BROWSER_LOBBY_PROTOCOL) != 1
+            or len(tickets) != 1
+            or websocket.headers.get("authorization") is not None
+            or any(protocol.startswith("ipo-participant.") for protocol in protocols)
+        ):
+            raise unauthorized()
+        participant_id = lobby_ticket_participant(tickets[0], session_id)
+        if participant_id is None:
+            raise unauthorized()
+        _get_lobby_snapshot(session_id, participant_id=participant_id)
+        return BROWSER_LOBBY_PROTOCOL
+
+    credential = _websocket_participant_credential(websocket)
+    if credential is None:
+        raise unauthorized()
+    _get_lobby_snapshot(session_id, credential)
+    return None
+
+
 @app.websocket("/sessions/{session_id}/lobby/ws")
 async def lobby_websocket(websocket: WebSocket, session_id: UUID) -> None:
     hub: LobbyHub = websocket.app.state.lobby_hub
-    credential = _websocket_participant_credential(websocket)
-    if credential is None:
-        await hub._close(websocket, code=1008, reason="Invalid participant credentials")
-        return
     try:
-        await run_in_threadpool(_get_lobby_snapshot, session_id, credential)
+        subprotocol = await run_in_threadpool(
+            _authorize_lobby_websocket, websocket, session_id
+        )
     except HTTPException:
         await hub._close(websocket, code=1008, reason="Invalid participant credentials")
         return
 
     try:
         connections, _ = await hub.connect(
-            websocket, session_id, asyncio.current_task()
+            websocket, session_id, asyncio.current_task(), subprotocol=subprotocol
         )
     except HTTPException:
         await hub._close(websocket, reason="Lobby unavailable")

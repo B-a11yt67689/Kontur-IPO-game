@@ -4,13 +4,14 @@ import asyncio
 import hashlib
 import json
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from app import main
+from app import lobby_ticket, main
 from app.main import LobbyConnection, LobbyHub, app
 from app.schemas import LobbySnapshot
 
@@ -55,6 +56,142 @@ def websocket_url(session_id: UUID) -> str:
 
 def clear_default_authorization(client: TestClient) -> None:
     client.headers.pop("Authorization", None)
+
+
+def ticket_url(session_id: UUID) -> str:
+    return f"/sessions/{session_id}/lobby/ws-ticket"
+
+
+def authorization(credential: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {credential}"}
+
+
+def issue_ticket(client: TestClient, session_id: UUID, credential: str) -> str:
+    response = client.post(ticket_url(session_id), headers=authorization(credential))
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    payload = response.json()
+    assert payload["expires_in"] == 30
+    assert set(payload) == {"expires_in", "ticket"}
+    assert credential not in response.text
+    return payload["ticket"]
+
+
+def browser_protocols(ticket: str) -> list[str]:
+    return ["ipo-lobby-v1", f"ticket.{ticket}"]
+
+
+def test_browser_ticket_negotiates_lobby_updates_and_reconnect(client: TestClient):
+    session_id = create_session(client)
+    clear_default_authorization(client)
+    first = join(client, session_id, "First")
+    credential = first["participant_credential"]
+    first_ticket = issue_ticket(client, session_id, credential)
+    with client.websocket_connect(
+        websocket_url(session_id), subprotocols=browser_protocols(first_ticket)
+    ) as socket:
+        assert socket.accepted_subprotocol == "ipo-lobby-v1"
+        assert socket.receive_json()["participants"] == [
+            {"id": first["id"], "display_name": "First"}
+        ]
+        second = join(client, session_id, "Second")
+        assert socket.receive_json()["participants"] == [
+            {"id": first["id"], "display_name": "First"},
+            {"id": second["id"], "display_name": "Second"},
+        ]
+
+    third = join(client, session_id, "Third while disconnected")
+    next_ticket = issue_ticket(client, session_id, credential)
+    assert next_ticket != first_ticket
+    with client.websocket_connect(
+        websocket_url(session_id), subprotocols=browser_protocols(next_ticket)
+    ) as socket:
+        snapshot = socket.receive_json()
+        assert snapshot["participants"] == [
+            {"id": person["id"], "display_name": person["display_name"]}
+            for person in (first, second, third)
+        ]
+        assert_no_secret(snapshot, [credential, first_ticket, next_ticket])
+
+
+def test_ticket_requires_participant_of_current_session_and_is_lobby_only(
+    client: TestClient,
+) -> None:
+    first_session = create_session(client)
+    second_session = create_session(client)
+    assert client.post(ticket_url(first_session)).status_code == 401
+    clear_default_authorization(client)
+    first = join(client, first_session, "First")
+    credential = first["participant_credential"]
+    assert client.post(ticket_url(first_session)).status_code == 401
+    foreign = client.post(ticket_url(second_session), headers=authorization(credential))
+    assert foreign.status_code == 401
+    assert credential not in foreign.text
+
+    ticket = issue_ticket(client, first_session, credential)
+    assert (
+        client.post(
+            ticket_url(first_session), headers=authorization(ticket)
+        ).status_code
+        == 401
+    )
+    assert (
+        client.get(
+            f"/sessions/{first_session}/lobby", headers=authorization(ticket)
+        ).status_code
+        == 401
+    )
+    assert (
+        client.post(
+            "/sessions", headers=authorization(ticket), json={"name": "Forbidden"}
+        ).status_code
+        == 401
+    )
+    with pytest.raises(WebSocketDisconnect) as denied:
+        with client.websocket_connect(
+            websocket_url(second_session), subprotocols=browser_protocols(ticket)
+        ):
+            pytest.fail("ticket accepted in a different session")
+    assert denied.value.code == 1008
+
+
+def test_expired_malformed_mixed_and_query_tickets_are_denied(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class PastDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(UTC) - timedelta(minutes=1)
+
+    session_id = create_session(client)
+    clear_default_authorization(client)
+    participant = join(client, session_id, "First")
+    credential = participant["participant_credential"]
+    with monkeypatch.context() as patch:
+        patch.setattr(lobby_ticket, "datetime", PastDatetime)
+        expired = issue_ticket(client, session_id, credential)
+    ticket = issue_ticket(client, session_id, credential)
+
+    path = websocket_url(session_id)
+    attempts = [
+        (path, browser_protocols(expired), {}),
+        (path, browser_protocols(f"corrupted.{ticket}"), {}),
+        (path, [f"ticket.{ticket}"], {}),
+        (path, ["ipo-lobby-v1"], {}),
+        (path, browser_protocols(ticket) + [f"ticket.{expired}"], {}),
+        (path, browser_protocols(ticket) + ["ipo-lobby-v1"], {}),
+        (path, browser_protocols(ticket) + [f"ipo-participant.{credential}"], {}),
+        (path, browser_protocols(ticket), authorization(credential)),
+        (f"{path}?ticket={ticket}", ["ipo-lobby-v1"], {}),
+    ]
+    for target, protocols, headers in attempts:
+        with pytest.raises(WebSocketDisconnect) as denied:
+            with client.websocket_connect(
+                target, subprotocols=protocols, headers=headers
+            ):
+                pytest.fail("invalid browser lobby ticket was accepted")
+        assert denied.value.code == 1008
+        assert denied.value.reason == "Invalid participant credentials"
 
 
 def test_initial_snapshot_updates_on_join_and_reconnect(client: TestClient) -> None:
@@ -247,7 +384,7 @@ def test_stalled_socket_does_not_block_another_session(
             self.session_state = None
             self.closed = False
 
-        async def accept(self) -> None:
+        async def accept(self, subprotocol: str | None = None) -> None:
             pass
 
         async def send_json(self, payload: dict) -> None:
@@ -336,7 +473,7 @@ def test_stalled_send_does_not_block_same_session_disconnect_or_connect(
             self.stalled = stalled
             self.block_send = False
 
-        async def accept(self) -> None:
+        async def accept(self, subprotocol: str | None = None) -> None:
             pass
 
         async def send_json(self, payload: dict) -> None:
@@ -401,7 +538,7 @@ def test_initial_snapshot_precedes_later_ordered_publish(
         def __init__(self) -> None:
             self.snapshots: list[str] = []
 
-        async def accept(self) -> None:
+        async def accept(self, subprotocol: str | None = None) -> None:
             pass
 
         async def send_json(self, payload: dict) -> None:
@@ -473,7 +610,7 @@ def test_timed_out_publish_cancels_handler_and_unregisters_socket(
         def __init__(self) -> None:
             self.block_send = False
 
-        async def accept(self) -> None:
+        async def accept(self, subprotocol: str | None = None) -> None:
             pass
 
         async def send_json(self, payload: dict) -> None:
@@ -509,9 +646,7 @@ def test_timed_out_publish_cancels_handler_and_unregisters_socket(
 
     monkeypatch.setattr(main, "_get_lobby_snapshot", snapshot)
     monkeypatch.setattr(main, "run_in_threadpool", inline_threadpool)
-    monkeypatch.setattr(
-        main, "_websocket_participant_credential", lambda websocket: "valid-token"
-    )
+    monkeypatch.setattr(main, "_authorize_lobby_websocket", lambda ws, sid: None)
     disconnect = hub.disconnect
 
     async def tracked_disconnect(websocket, connections) -> None:

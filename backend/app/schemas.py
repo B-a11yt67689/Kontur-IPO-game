@@ -101,6 +101,11 @@ class LobbySnapshot(BaseModel):
     participants: list[LobbyParticipant]
 
 
+class LobbyTicket(BaseModel):
+    ticket: str
+    expires_in: int
+
+
 class PreparationRoles(BaseModel):
     cto: UUID | None
     cmo: UUID | None
