@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from sqlalchemy import Select, and_, select
 from sqlalchemy.orm import Session
 
+from app.act_finances import FinanceSnapshot, calculate_actual_finances
 from app.act_marketing_roster import (
     MARKETING_HIRE_COSTS,
     change_marketing_team,
@@ -37,7 +38,6 @@ from app.development_assignments import (
 )
 from app.development_roster import change_development_team
 from app.development_work import read_work
-from app.marketing_forecast import calculate_marketing_forecast
 from app.models import (
     ActOneState,
     GameCommand,
@@ -52,6 +52,7 @@ from app.technical_debt import apply_infrastructure_bonus, read_debt_assessment
 _REQUIRED_ROLE = {
     "upgrade_hiring": "people",
     "confirm_marketing": "cmo",
+    "prepare_finances": "cfo",
     "close_act": "cfo",
     "hire_development": "people",
     "replace_development": "people",
@@ -158,11 +159,22 @@ def _confirm_marketing(state: ActOneState, command: ConfirmMarketingCommand) -> 
     }
 
 
-def _close_act(session: Session, game: GameSession, state: ActOneState) -> None:
+def _actual_finances(state: ActOneState) -> FinanceSnapshot:
     scenario = confirmed_marketing_scenario(state)
     if scenario is None:
         raise ActOneConflict("marketing_pending", "Marketing must be confirmed first")
-    forecast = calculate_marketing_forecast(build_act_one_snapshot(state), scenario)
+    return calculate_actual_finances(
+        build_act_one_snapshot(state), scenario, state.version + 1
+    )
+
+
+def _close_act(session: Session, game: GameSession, state: ActOneState) -> None:
+    finances = (
+        FinanceSnapshot.model_validate(state.finance_snapshot)
+        if game.status == "act_one_finance"
+        else _actual_finances(state)
+    )
+    pnl = finances.pnl
     work = read_work(state)
     work["assessment"] = read_debt_assessment(session, state)
     state.development_work = work
@@ -171,14 +183,14 @@ def _close_act(session: Session, game: GameSession, state: ActOneState) -> None:
         session_id=state.session_id,
         status="completed",
         completed_at=completed_at,
-        clients_at_end=forecast.paying_clients.clients_at_end,
-        gross_revenue=format(forecast.pnl.gross_revenue, "f"),
-        advertising_budget=format(forecast.marketing.advertising_budget, "f"),
-        total_cogs=format(forecast.pnl.total_cogs, "f"),
-        operating_costs=format(forecast.pnl.operating_costs, "f"),
-        operating_result=format(forecast.pnl.result, "f"),
-        balance_at_start=format(state.balance, "f"),
-        balance_at_end=format(forecast.pnl.balance_after_result, "f"),
+        clients_at_end=pnl.clients_at_end,
+        gross_revenue=format(pnl.gross_revenue, "f"),
+        advertising_budget=format(pnl.advertising_budget, "f"),
+        total_cogs=format(pnl.total_cogs, "f"),
+        operating_costs=format(pnl.operating_costs, "f"),
+        operating_result=format(pnl.operating_result, "f"),
+        balance_at_start=format(pnl.balance_at_start, "f"),
+        balance_at_end=format(pnl.balance_after_operations, "f"),
     )
     state.completed_at = completed_at
     state.result = result.model_dump(mode="json")
@@ -220,6 +232,9 @@ def _apply_command(
         return apply_infrastructure_bonus(state)
     if command.action == "confirm_marketing":
         _confirm_marketing(state, command)
+    elif command.action == "prepare_finances":
+        state.finance_snapshot = _actual_finances(state).model_dump(mode="json")
+        game.status = "act_one_finance"
     else:
         _close_act(session, game, state)
     return True
@@ -252,7 +267,10 @@ def execute_act_one_command(
                 "Expected version does not match the current act version",
                 current_version=state.version,
             )
-        if game.status != "act_one" or state is None:
+        if state is None or (
+            game.status != "act_one"
+            and not (game.status == "act_one_finance" and command.action == "close_act")
+        ):
             raise ActOneConflict("act_not_active", "Act one is not active")
 
         try:

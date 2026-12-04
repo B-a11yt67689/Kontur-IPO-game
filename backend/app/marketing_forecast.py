@@ -1,6 +1,7 @@
 """Pure financial forecasts for first-act marketing scenarios."""
 
 from dataclasses import dataclass
+from decimal import Decimal
 
 from app.act_one_schemas import ActOneSnapshot
 from app.development_payroll import calculate_development_payroll
@@ -20,6 +21,8 @@ class MarketingForecast:
     marketing: MarketingResult
     paying_clients: PayingClients
     pnl: PnlResult
+    development_payroll: Decimal
+    support_payroll: Decimal
 
 
 def calculate_marketing_forecast(
@@ -47,4 +50,6 @@ def calculate_marketing_forecast(
             balance_at_start=snapshot.balance,
         )
     )
-    return MarketingForecast(marketing, paying_clients, pnl)
+    return MarketingForecast(
+        marketing, paying_clients, pnl, development_payroll, support.payroll
+    )

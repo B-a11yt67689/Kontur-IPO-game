@@ -9,6 +9,7 @@ from sqlalchemy import and_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, aliased
 
+from app.act_finances import FinanceSnapshot
 from app.act_marketing_roster import (
     MARKETING_HIRE_COSTS,
     confirmed_marketing_scenario,
@@ -34,12 +35,15 @@ from app.schemas import LobbyParticipant, PreparationRoles, RoleCode
 from app.strategy_tracks import experiment_limits, track_snapshot
 from app.technical_debt import read_debt_assessment
 
-SessionPhase = Literal["lobby", "preparation", "act_one", "act_one_completed"]
+SessionPhase = Literal[
+    "lobby", "preparation", "act_one", "act_one_finance", "act_one_completed"
+]
 SessionAction = Literal[
     "select_role",
     "upgrade_hiring",
     "apply_metric_bonus",
     "confirm_marketing",
+    "prepare_finances",
     "preview_marketing",
     "close_act",
     "view_result",
@@ -73,6 +77,7 @@ class SessionStateView(BaseModel):
         description="First-act snapshot in the existing act resource format."
     )
     marketing_decision: dict[str, JsonValue] | None
+    finance: FinanceSnapshot | None
     result: ActOneResult | None
     available_actions: list[SessionAction]
     strategies: dict[str, JsonValue] | None
@@ -98,6 +103,8 @@ def _available_actions(
         if role is None and None in (roles.cto, roles.cmo, roles.people, roles.cfo):
             return ["select_role"]
         return []
+    if phase == "act_one_finance":
+        return ["close_act"] if role == "cfo" else []
     if phase == "act_one_completed":
         return ["view_result"]
     if phase != "act_one" or state is None or snapshot is None or strategies is None:
@@ -165,7 +172,7 @@ def _available_actions(
     if role == "cfo":
         actions.append("preview_marketing")
         if state.marketing_decision is not None:
-            actions.append("close_act")
+            actions.extend(("prepare_finances", "close_act"))
     return actions
 
 
@@ -288,6 +295,7 @@ def _read_session_state(
         roles=roles,
         act=snapshot,
         marketing_decision=state.marketing_decision if state is not None else None,
+        finance=state.finance_snapshot if state is not None else None,
         result=state.result if state is not None else None,
         available_actions=_available_actions(
             phase, role, is_captain, roles, state, snapshot, strategies

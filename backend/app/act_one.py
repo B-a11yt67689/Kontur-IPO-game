@@ -109,6 +109,7 @@ def build_act_one_snapshot(state: ActOneState) -> ActOneSnapshot:
     bonus = resolve_starting_roll(state.starting_roll)
     return ActOneSnapshot(
         session_id=state.session_id,
+        act_number=state.act_number,
         started_at=state.started_at,
         balance=state.balance,
         clients=state.clients,
@@ -144,7 +145,7 @@ def start_act_one(session_id: UUID) -> ActOneSnapshot:
     with act_one_transaction() as session:
         game = locked_game(session, session_id)
         state = session.get(ActOneState, (session_id, 1))
-        if game.status in ("act_one", "act_one_completed"):
+        if game.status in ("act_one", "act_one_finance", "act_one_completed"):
             if state is None:
                 raise HTTPException(status_code=409, detail="Act one state missing")
         elif game.status == "preparation":
@@ -221,7 +222,9 @@ def read_act_one(
         if required_role is not None:
             _require_role(role_code, required_role)
         readable_phases = (
-            ("act_one", "act_one_completed") if allow_completed else ("act_one",)
+            ("act_one", "act_one_finance", "act_one_completed")
+            if allow_completed
+            else ("act_one",)
         )
         if status not in readable_phases or state is None:
             raise HTTPException(status_code=409, detail="Act one is not available")

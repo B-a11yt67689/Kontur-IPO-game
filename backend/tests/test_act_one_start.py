@@ -539,6 +539,7 @@ def test_act_state_schema_primary_key_and_session_delete_cascade(client, engine)
             "development_team_ids",
             "marketing_roster",
             "development_work",
+            "finance_snapshot",
         }
         assert columns["started_at"]["type"].timezone
         assert columns["completed_at"]["type"].timezone
@@ -710,7 +711,7 @@ def test_metric_and_strategy_migrations_preserve_existing_act(engine):
                 == expected_history
             )
 
-        command.upgrade(config, "0010_development_work")
+        command.upgrade(config, "0011_finance_snapshot")
         assert stored_state(engine, str(session_id)) == {
             **expected_history,
             "reputation_level": 0,
@@ -720,6 +721,7 @@ def test_metric_and_strategy_migrations_preserve_existing_act(engine):
             "development_team_ids": None,
             "marketing_roster": None,
             "development_work": None,
+            "finance_snapshot": None,
         }
 
         command.downgrade(config, "0006_act_one_states")

@@ -125,6 +125,10 @@ class ActOneState(Base):
     __tablename__ = "act_one_states"
     __table_args__ = (
         CheckConstraint(
+            "jsonb_typeof(finance_snapshot) = 'object'",
+            name="ck_act_one_states_finance_snapshot_object",
+        ),
+        CheckConstraint(
             "jsonb_typeof(development_work) = 'object'",
             name="ck_act_one_states_development_work_object",
         ),
@@ -194,6 +198,7 @@ class ActOneState(Base):
         server_default=text("CURRENT_TIMESTAMP"),
     )
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finance_snapshot: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     result: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     marketing_decision: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     development_work: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))

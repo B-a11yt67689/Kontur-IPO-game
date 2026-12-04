@@ -11,6 +11,7 @@ ActOneAction = Literal[
     "upgrade_hiring",
     "apply_metric_bonus",
     "confirm_marketing",
+    "prepare_finances",
     "close_act",
     "upgrade_strategy",
     "hire_development",
@@ -22,7 +23,7 @@ ActOneAction = Literal[
     "use_experiment_bonus",
     "use_infrastructure_bonus",
 ]
-ActOneCommandPhase = Literal["act_one", "act_one_completed"]
+ActOneCommandPhase = Literal["act_one", "act_one_finance", "act_one_completed"]
 AdvertisingClients = Annotated[int, Field(strict=True, ge=0, le=3000)]
 MoneyString = Annotated[str, Field(pattern=r"^-?\d+(\.\d+)?$")]
 
@@ -46,6 +47,10 @@ class ConfirmMarketingCommand(CommandPayload):
     action: Literal["confirm_marketing"]
     hire_seo: StrictBool | None = None
     advertising_clients: AdvertisingClients | None = None
+
+
+class PrepareFinancesCommand(CommandPayload):
+    action: Literal["prepare_finances"]
 
 
 class CloseActCommand(CommandPayload):
@@ -113,6 +118,7 @@ ActOneCommand = (
     UpgradeHiringCommand
     | ApplyMetricBonusCommand
     | ConfirmMarketingCommand
+    | PrepareFinancesCommand
     | CloseActCommand
     | UpgradeStrategyCommand
     | HireDevelopmentCommand

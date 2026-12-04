@@ -64,6 +64,8 @@ def test_financial_forecast_acceptance_example(snapshot, scenario):
     assert calculate_marketing_forecast(snapshot, scenario) == MarketingForecast(
         marketing=MarketingResult(300, 750, Decimal("97.50"), Decimal(20)),
         paying_clients=PayingClients(18, 4, 63, 85),
+        development_payroll=Decimal(50),
+        support_payroll=Decimal(60),
         pnl=PnlResult(
             arpc=Decimal("2.28"),
             gross_revenue=Decimal("193.80"),
