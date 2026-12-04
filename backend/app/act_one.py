@@ -33,9 +33,9 @@ from app.models import ActOneState, GameSession, Participant, RoleAssignment
 from app.pnl import PnlInputs, calculate_act_pnl
 from app.schemas import RoleCode
 from app.starting_bonus import resolve_starting_roll
+from app.strategy_tracks import FIRST_HIRING_UPGRADE_COST as FIRST_HIRING_UPGRADE_COST
+from app.strategy_tracks import upgrade_hiring_track
 from app.support_payroll import calculate_support_payroll
-
-FIRST_HIRING_UPGRADE_COST = 30
 
 
 @contextmanager
@@ -280,16 +280,11 @@ def preview_act_one_marketing(
     return MarketingPreviewResult.model_validate(result)
 
 
-def apply_hiring_upgrade(state: ActOneState) -> bool:
-    """Apply a hiring upgrade to the locked act state once."""
-    if state.hiring_level != 0:
+def apply_hiring_upgrade(state: ActOneState, *, first_only: bool = False) -> bool:
+    """Buy the next capacity step, preserving the first-step endpoint's replay."""
+    if first_only and state.hiring_level != 0:
         return False
-    if state.action_points < FIRST_HIRING_UPGRADE_COST:
-        raise HTTPException(status_code=409, detail="Not enough action points")
-    state.action_points -= FIRST_HIRING_UPGRADE_COST
-    state.hiring_level = 1
-    state.hiring_capacity = 3
-    return True
+    return upgrade_hiring_track(state)
 
 
 def upgrade_hiring(session_id: UUID, credential: str) -> ActOneSnapshot:
@@ -304,7 +299,7 @@ def upgrade_hiring(session_id: UUID, credential: str) -> ActOneSnapshot:
         state = session.get(ActOneState, (session_id, 1))
         if state is None:
             raise HTTPException(status_code=409, detail="Act one state missing")
-        if apply_hiring_upgrade(state):
+        if apply_hiring_upgrade(state, first_only=True):
             state.version += 1
             session.flush()
         response = build_act_one_snapshot(state)

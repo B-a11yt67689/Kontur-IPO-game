@@ -138,16 +138,42 @@ class ActOneState(Base):
             "starting_roll BETWEEN 1 AND 10", name="ck_act_one_states_starting_roll"
         ),
         CheckConstraint(
-            "hiring_level BETWEEN 0 AND 1", name="ck_act_one_states_hiring_level"
+            "hiring_level BETWEEN 0 AND 9", name="ck_act_one_states_hiring_level"
         ),
         CheckConstraint(
-            "(hiring_level = 0 AND hiring_capacity = 2) OR "
-            "(hiring_level = 1 AND hiring_capacity = 3)",
+            "hiring_capacity = (ARRAY[2,3,4,5,5,6,6,7,7,8])[hiring_level + 1]",
             name="ck_act_one_states_hiring_capacity",
+        ),
+        CheckConstraint(
+            "reputation_level BETWEEN 0 AND 9",
+            name="ck_act_one_states_reputation_level",
+        ),
+        CheckConstraint(
+            "process_level BETWEEN 0 AND 6", name="ck_act_one_states_process_level"
+        ),
+        CheckConstraint(
+            "advertising_level BETWEEN 0 AND 8",
+            name="ck_act_one_states_advertising_level",
+        ),
+        CheckConstraint(
+            "infrastructure_level BETWEEN 0 AND 3",
+            name="ck_act_one_states_infrastructure_level",
         ),
         CheckConstraint(
             "jsonb_typeof(hired_development_team_grades) = 'array'",
             name="ck_act_one_states_team_grades_array",
+        ),
+        CheckConstraint(
+            "CASE WHEN development_team_ids IS NULL THEN TRUE "
+            "WHEN jsonb_typeof(development_team_ids) = 'array' AND "
+            "jsonb_typeof(hired_development_team_grades) = 'array' THEN "
+            "jsonb_array_length(development_team_ids) = "
+            "jsonb_array_length(hired_development_team_grades) ELSE FALSE END",
+            name="ck_act_one_states_team_ids_array",
+        ),
+        CheckConstraint(
+            "jsonb_typeof(marketing_roster) = 'object'",
+            name="ck_act_one_states_marketing_roster_object",
         ),
     )
 
@@ -171,8 +197,18 @@ class ActOneState(Base):
     action_points: Mapped[int] = mapped_column(Integer, nullable=False)
     hiring_level: Mapped[int] = mapped_column(Integer, nullable=False)
     hiring_capacity: Mapped[int] = mapped_column(Integer, nullable=False)
+    reputation_level: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    process_level: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    advertising_level: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    infrastructure_level: Mapped[int] = mapped_column(Integer, server_default=text("0"))
     hired_development_team_grades: Mapped[list[str]] = mapped_column(
         JSONB, nullable=False
+    )
+    development_team_ids: Mapped[list[str] | None] = mapped_column(
+        JSONB(none_as_null=True)
+    )
+    marketing_roster: Mapped[dict[str, str] | None] = mapped_column(
+        JSONB(none_as_null=True)
     )
     experiments_per_development_team: Mapped[int] = mapped_column(
         Integer, nullable=False

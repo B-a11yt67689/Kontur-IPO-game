@@ -5,11 +5,21 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool
 
+from app.marketing_teams import MarketingGrade
+
 ActOneAction = Literal[
-    "upgrade_hiring", "apply_metric_bonus", "confirm_marketing", "close_act"
+    "upgrade_hiring",
+    "apply_metric_bonus",
+    "confirm_marketing",
+    "close_act",
+    "upgrade_strategy",
+    "hire_development",
+    "replace_development",
+    "dismiss_development",
+    "set_marketing_team",
 ]
 ActOneCommandPhase = Literal["act_one", "act_one_completed"]
-AdvertisingClients = Annotated[int, Field(strict=True, ge=0, le=750)]
+AdvertisingClients = Annotated[int, Field(strict=True, ge=0, le=3000)]
 MoneyString = Annotated[str, Field(pattern=r"^-?\d+(\.\d+)?$")]
 
 
@@ -30,7 +40,7 @@ class ApplyMetricBonusCommand(CommandPayload):
 
 class ConfirmMarketingCommand(CommandPayload):
     action: Literal["confirm_marketing"]
-    hire_seo: StrictBool
+    hire_seo: StrictBool | None = None
     advertising_clients: AdvertisingClients | None = None
 
 
@@ -38,11 +48,43 @@ class CloseActCommand(CommandPayload):
     action: Literal["close_act"]
 
 
+class UpgradeStrategyCommand(CommandPayload):
+    action: Literal["upgrade_strategy"]
+    track: Literal["reputation", "process", "advertising", "infrastructure"]
+
+
+class HireDevelopmentCommand(CommandPayload):
+    action: Literal["hire_development"]
+    grade: MarketingGrade
+
+
+class ReplaceDevelopmentCommand(CommandPayload):
+    action: Literal["replace_development"]
+    team_id: UUID
+    grade: MarketingGrade
+
+
+class DismissDevelopmentCommand(CommandPayload):
+    action: Literal["dismiss_development"]
+    team_id: UUID
+
+
+class SetMarketingTeamCommand(CommandPayload):
+    action: Literal["set_marketing_team"]
+    direction: Literal["seo", "advertising"]
+    grade: MarketingGrade | None
+
+
 ActOneCommand = (
     UpgradeHiringCommand
     | ApplyMetricBonusCommand
     | ConfirmMarketingCommand
     | CloseActCommand
+    | UpgradeStrategyCommand
+    | HireDevelopmentCommand
+    | ReplaceDevelopmentCommand
+    | DismissDevelopmentCommand
+    | SetMarketingTeamCommand
 )
 
 

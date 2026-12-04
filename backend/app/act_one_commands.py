@@ -8,6 +8,11 @@ from fastapi import HTTPException
 from sqlalchemy import Select, and_, select
 from sqlalchemy.orm import Session
 
+from app.act_marketing_roster import (
+    MARKETING_HIRE_COSTS,
+    change_marketing_team,
+    marketing_roster,
+)
 from app.act_one import (
     act_one_transaction,
     apply_hiring_upgrade,
@@ -17,13 +22,13 @@ from app.act_one import (
     participant_digest,
 )
 from app.act_one_command_schemas import (
-    ActOneAction,
     ActOneCommand,
     ActOneCommandResponse,
     ActOneResult,
     ConfirmMarketingCommand,
 )
 from app.auth import unauthorized
+from app.development_roster import change_development_team
 from app.marketing_forecast import calculate_marketing_forecast
 from app.marketing_scenario import AdvertisingCampaign, MarketingScenario
 from app.models import (
@@ -33,13 +38,22 @@ from app.models import (
     Participant,
     RoleAssignment,
 )
+from app.strategy_tracks import advertising_limit, upgrade_track
 
-SEO_HIRE_COST = 20
-ADVERTISING_HIRE_COST = 40
 _REQUIRED_ROLE = {
     "upgrade_hiring": "people",
     "confirm_marketing": "cmo",
     "close_act": "cfo",
+    "hire_development": "people",
+    "replace_development": "people",
+    "dismiss_development": "people",
+    "set_marketing_team": "cmo",
+}
+_TRACK_ROLE = {
+    "reputation": "people",
+    "process": "cto",
+    "advertising": "cmo",
+    "infrastructure": "cto",
 }
 
 
@@ -61,9 +75,9 @@ def _participant_query(session_id: UUID, credential: str) -> Select[tuple[UUID]]
 
 
 def _require_actor(
-    session: Session, game: GameSession, actor_id: UUID, action: ActOneAction
+    session: Session, game: GameSession, actor_id: UUID, command: ActOneCommand
 ) -> None:
-    if action == "apply_metric_bonus":
+    if command.action == "apply_metric_bonus":
         if game.captain_participant_id != actor_id:
             raise HTTPException(status_code=403, detail="Captain required")
         return
@@ -73,7 +87,12 @@ def _require_actor(
             RoleAssignment.participant_id == actor_id,
         )
     )
-    if role != _REQUIRED_ROLE[action]:
+    required = (
+        _TRACK_ROLE[command.track]
+        if command.action == "upgrade_strategy"
+        else _REQUIRED_ROLE[command.action]
+    )
+    if role != required:
         raise HTTPException(status_code=403, detail="Required role is not assigned")
 
 
@@ -83,12 +102,41 @@ def _confirm_marketing(state: ActOneState, command: ConfirmMarketingCommand) -> 
             "marketing_already_confirmed", "Marketing already confirmed"
         )
     hire_advertising = command.advertising_clients is not None
-    cost = command.hire_seo * SEO_HIRE_COST + hire_advertising * ADVERTISING_HIRE_COST
+    if hire_advertising and command.advertising_clients > advertising_limit(
+        state.advertising_level
+    ):
+        raise ActOneConflict(
+            "advertising_limit", "Advertising traffic exceeds the strategy limit"
+        )
+    if state.marketing_roster is None and command.hire_seo is not None:
+        # Existing clients can still combine Junior hiring and confirmation.
+        roster = {}
+        if command.hire_seo:
+            roster["seo"] = "junior"
+        if hire_advertising:
+            roster["advertising"] = "junior"
+        cost = sum(
+            MARKETING_HIRE_COSTS[direction][grade]
+            for direction, grade in roster.items()
+        )
+    else:
+        roster = marketing_roster(state)
+        cost = 0
+        if command.hire_seo is not None and command.hire_seo != ("seo" in roster):
+            raise ActOneConflict(
+                "marketing_roster_mismatch", "SEO choice must match the hired roster"
+            )
+        if hire_advertising != ("advertising" in roster):
+            raise ActOneConflict(
+                "marketing_roster_mismatch",
+                "Choose a volume for the hired advertising team",
+            )
     if state.action_points < cost:
         raise ActOneConflict("insufficient_action_points", "Not enough action points")
     state.action_points -= cost
+    state.marketing_roster = roster
     state.marketing_decision = {
-        "hire_seo": command.hire_seo,
+        "hire_seo": "seo" in roster,
         "advertising_clients": command.advertising_clients,
         "advertising_roll": secrets.randbelow(20) + 1 if hire_advertising else None,
         "action_points_spent": cost,
@@ -99,9 +147,10 @@ def _close_act(game: GameSession, state: ActOneState) -> None:
     decision = state.marketing_decision
     if decision is None:
         raise ActOneConflict("marketing_pending", "Marketing must be confirmed first")
+    roster = marketing_roster(state)
     advertising = (
         AdvertisingCampaign(
-            grade="junior",
+            grade=roster["advertising"],
             roll=decision["advertising_roll"],
             advertising_clients=decision["advertising_clients"],
         )
@@ -109,7 +158,7 @@ def _close_act(game: GameSession, state: ActOneState) -> None:
         else None
     )
     scenario = MarketingScenario(
-        ("junior",) if decision["hire_seo"] else (), advertising
+        (roster["seo"],) if "seo" in roster else (), advertising
     )
     forecast = calculate_marketing_forecast(build_act_one_snapshot(state), scenario)
     completed_at = datetime.now(UTC)
@@ -138,6 +187,20 @@ def _apply_command(
         return apply_hiring_upgrade(state)
     if command.action == "apply_metric_bonus":
         return apply_starting_metric(state)
+    if command.action == "upgrade_strategy":
+        if command.track == "advertising" and state.marketing_decision is not None:
+            raise ActOneConflict(
+                "marketing_already_confirmed", "Marketing already confirmed"
+            )
+        return upgrade_track(state, command.track)
+    if command.action == "hire_development":
+        return change_development_team(state, "hire", command.grade, None)
+    if command.action == "replace_development":
+        return change_development_team(state, "replace", command.grade, command.team_id)
+    if command.action == "dismiss_development":
+        return change_development_team(state, "dismiss", None, command.team_id)
+    if command.action == "set_marketing_team":
+        return change_marketing_team(state, command.direction, command.grade)
     if command.action == "confirm_marketing":
         _confirm_marketing(state, command)
     else:
@@ -164,7 +227,7 @@ def execute_act_one_command(
                 )
             return ActOneCommandResponse.model_validate(previous.response), False
 
-        _require_actor(session, game, actor_id, command.action)
+        _require_actor(session, game, actor_id, command)
         state = session.get(ActOneState, (session_id, 1))
         if state is not None and state.version != command.expected_version:
             raise ActOneConflict(

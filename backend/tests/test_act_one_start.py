@@ -483,6 +483,7 @@ def _valid_state_values(session_id):
         ({"starting_roll": 0}, "ck_act_one_states_starting_roll"),
         ({"starting_roll": 11}, "ck_act_one_states_starting_roll"),
         ({"hiring_level": 2, "hiring_capacity": 3}, None),
+        ({"hiring_level": 10, "hiring_capacity": 8}, "ck_act_one_states_hiring_level"),
         ({"hiring_level": -1}, None),
         ({"hiring_capacity": 3}, "ck_act_one_states_hiring_capacity"),
         ({"hiring_level": 1}, "ck_act_one_states_hiring_capacity"),
@@ -492,6 +493,13 @@ def _valid_state_values(session_id):
             "ck_act_one_states_team_grades_array",
         ),
         ({"session_id": uuid4()}, "act_one_states_session_id_fkey"),
+        ({"reputation_level": 10}, "ck_act_one_states_reputation_level"),
+        ({"process_level": 7}, "ck_act_one_states_process_level"),
+        ({"advertising_level": 9}, "ck_act_one_states_advertising_level"),
+        ({"infrastructure_level": 4}, "ck_act_one_states_infrastructure_level"),
+        ({"development_team_ids": []}, "ck_act_one_states_team_ids_array"),
+        ({"development_team_ids": {}}, "ck_act_one_states_team_ids_array"),
+        ({"marketing_roster": []}, "ck_act_one_states_marketing_roster_object"),
         *[
             ({column: value}, f"ck_act_one_states_{column}")
             for column in POSITION_COLUMNS
@@ -528,6 +536,8 @@ def test_act_state_schema_primary_key_and_session_delete_cascade(client, engine)
             "completed_at",
             "result",
             "marketing_decision",
+            "development_team_ids",
+            "marketing_roster",
         }
         assert columns["started_at"]["type"].timezone
         assert columns["completed_at"]["type"].timezone
@@ -635,7 +645,7 @@ def test_act_state_migration_preserves_preparation_data(migrated_database, engin
         command.upgrade(config, "head")
 
 
-def test_metric_positions_and_act_history_migrations_preserve_existing_act(engine):
+def test_metric_and_strategy_migrations_preserve_existing_act(engine):
     config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
     session_id = uuid4()
     command.downgrade(config, "0006_act_one_states")
@@ -679,7 +689,7 @@ def test_metric_positions_and_act_history_migrations_preserve_existing_act(engin
             )
 
         command.upgrade(config, "0008_act_history")
-        assert stored_state(engine, str(session_id)) == {
+        expected_history = {
             **before,
             **track_positions,
             "act_number": 1,
@@ -687,6 +697,27 @@ def test_metric_positions_and_act_history_migrations_preserve_existing_act(engin
             "completed_at": None,
             "result": None,
             "marketing_decision": None,
+        }
+        with engine.connect() as connection:
+            history = Table("act_one_states", MetaData(), autoload_with=connection)
+            assert (
+                connection.execute(
+                    select(history).where(history.c.session_id == session_id)
+                )
+                .mappings()
+                .one()
+                == expected_history
+            )
+
+        command.upgrade(config, "0009_strategy_tracks")
+        assert stored_state(engine, str(session_id)) == {
+            **expected_history,
+            "reputation_level": 0,
+            "process_level": 0,
+            "advertising_level": 0,
+            "infrastructure_level": 0,
+            "development_team_ids": None,
+            "marketing_roster": None,
         }
 
         command.downgrade(config, "0006_act_one_states")
@@ -702,6 +733,45 @@ def test_metric_positions_and_act_history_migrations_preserve_existing_act(engin
             assert after == before
     finally:
         command.upgrade(config, "head")
+
+
+@pytest.mark.parametrize(
+    "strategy_fields",
+    [
+        {"hiring_level": 2, "hiring_capacity": 4},
+        {"reputation_level": 1},
+        {"process_level": 1},
+        {"advertising_level": 1},
+        {"infrastructure_level": 1},
+        {"development_team_ids": [str(uuid4()), str(uuid4())]},
+        {"marketing_roster": {}},
+    ],
+)
+def test_strategy_downgrade_preserves_unrepresentable_state(engine, strategy_fields):
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    session_id = uuid4()
+    with engine.begin() as connection:
+        connection.execute(
+            GameSession.__table__.insert().values(id=session_id, name="team")
+        )
+        connection.execute(
+            ActOneState.__table__.insert().values(
+                _valid_state_values(session_id) | strategy_fields
+            )
+        )
+    try:
+        with pytest.raises(IntegrityError) as rejected:
+            command.downgrade(config, "0008_act_history")
+        assert rejected.value.orig.diag.constraint_name == (
+            "ck_act_one_states_strategy_downgrade_compatible"
+        )
+        stored = stored_state(engine, str(session_id))
+        assert {field: stored[field] for field in strategy_fields} == strategy_fields
+    finally:
+        with engine.begin() as connection:
+            connection.execute(
+                GameSession.__table__.delete().where(GameSession.id == session_id)
+            )
 
 
 def test_first_act_routes_use_the_first_row_in_history(client, engine, prepared_team):

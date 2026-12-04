@@ -9,8 +9,8 @@ from sqlalchemy import and_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, aliased
 
+from app.act_marketing_roster import MARKETING_HIRE_COSTS, marketing_roster
 from app.act_one import (
-    FIRST_HIRING_UPGRADE_COST,
     build_act_one_snapshot,
     participant_digest,
 )
@@ -18,8 +18,10 @@ from app.act_one_command_schemas import ActOneResult
 from app.act_one_schemas import ActOneSnapshot
 from app.auth import unauthorized
 from app.database import create_database_engine, transaction
+from app.development_roster import development_teams
 from app.models import ActOneState, GameSession, Participant, RoleAssignment
 from app.schemas import LobbyParticipant, PreparationRoles, RoleCode
+from app.strategy_tracks import track_snapshot
 
 SessionPhase = Literal["lobby", "preparation", "act_one", "act_one_completed"]
 SessionAction = Literal[
@@ -30,6 +32,14 @@ SessionAction = Literal[
     "preview_marketing",
     "close_act",
     "view_result",
+    "upgrade_reputation",
+    "upgrade_process",
+    "upgrade_advertising",
+    "upgrade_infrastructure",
+    "hire_development",
+    "replace_development",
+    "dismiss_development",
+    "set_marketing_team",
 ]
 
 
@@ -50,6 +60,10 @@ class SessionStateView(BaseModel):
     marketing_decision: dict[str, JsonValue] | None
     result: ActOneResult | None
     available_actions: list[SessionAction]
+    strategies: dict[str, JsonValue] | None
+    development_teams: list[dict[str, str]]
+    marketing_roster: dict[str, str]
+    marketing_hire_costs: dict[str, dict[str, int]]
 
 
 def _available_actions(
@@ -59,6 +73,7 @@ def _available_actions(
     roles: PreparationRoles,
     state: ActOneState | None,
     snapshot: ActOneSnapshot | None,
+    strategies: dict | None,
 ) -> list[SessionAction]:
     if phase == "preparation":
         if role is None and None in (roles.cto, roles.cmo, roles.people, roles.cfo):
@@ -66,16 +81,29 @@ def _available_actions(
         return []
     if phase == "act_one_completed":
         return ["view_result"]
-    if phase != "act_one" or state is None or snapshot is None:
+    if phase != "act_one" or state is None or snapshot is None or strategies is None:
         return []
 
     actions: list[SessionAction] = []
-    if (
-        role == "people"
-        and state.hiring_level == 0
-        and state.action_points >= FIRST_HIRING_UPGRADE_COST
-    ):
-        actions.append("upgrade_hiring")
+
+    def can_upgrade(track: str) -> bool:
+        next_step = strategies[track]["next"]
+        return next_step is not None and next_step["available"]
+
+    if role == "people":
+        if can_upgrade("hiring"):
+            actions.append("upgrade_hiring")
+        if can_upgrade("reputation"):
+            actions.append("upgrade_reputation")
+        if len(state.hired_development_team_grades) < state.hiring_capacity:
+            actions.append("hire_development")
+        if state.hired_development_team_grades:
+            actions.extend(("replace_development", "dismiss_development"))
+    if role == "cto":
+        if can_upgrade("process"):
+            actions.append("upgrade_process")
+        if can_upgrade("infrastructure"):
+            actions.append("upgrade_infrastructure")
 
     bonus = snapshot.starting_bonus
     if (
@@ -87,7 +115,9 @@ def _available_actions(
         actions.append("apply_metric_bonus")
 
     if role == "cmo" and state.marketing_decision is None:
-        actions.append("confirm_marketing")
+        actions.extend(("confirm_marketing", "set_marketing_team"))
+        if can_upgrade("advertising"):
+            actions.append("upgrade_advertising")
     if role == "cfo":
         actions.append("preview_marketing")
         if state.marketing_decision is not None:
@@ -174,6 +204,7 @@ def _read_session_state(
     )
     state = game.ActOneState
     snapshot = build_act_one_snapshot(state) if state is not None else None
+    strategies = track_snapshot(state) if state is not None else None
 
     return SessionStateView(
         session_id=session_id,
@@ -193,6 +224,10 @@ def _read_session_state(
         marketing_decision=state.marketing_decision if state is not None else None,
         result=state.result if state is not None else None,
         available_actions=_available_actions(
-            phase, role, is_captain, roles, state, snapshot
+            phase, role, is_captain, roles, state, snapshot, strategies
         ),
+        strategies=strategies,
+        development_teams=development_teams(state) if state is not None else [],
+        marketing_roster=marketing_roster(state) if state is not None else {},
+        marketing_hire_costs=MARKETING_HIRE_COSTS,
     )
