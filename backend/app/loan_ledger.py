@@ -48,6 +48,11 @@ class FinanceView(FinanceSnapshot):
     interest_free_bonus_available: bool
 
 
+def starting_card_owner(session: Session, session_id: UUID) -> ActOneState:
+    """The session draws its one starting card in act one."""
+    return session.get_one(ActOneState, (session_id, 1))
+
+
 def build_finance_view(
     session: Session, state: ActOneState, *, is_cfo: bool
 ) -> FinanceView | None:
@@ -55,6 +60,7 @@ def build_finance_view(
         return None
     fixed = FinanceSnapshot.model_validate(state.finance_snapshot)
     operations = read_loan_operations(session, state)
+    starting_act = starting_card_owner(session, state.session_id)
     return FinanceView(
         **fixed.model_dump(),
         **operations.model_dump(),
@@ -64,8 +70,8 @@ def build_finance_view(
         interest_free_bonus_available=(
             is_cfo
             and state.completed_at is None
-            and state.starting_roll == 10
-            and state.starting_bonus_available
+            and starting_act.starting_roll == 10
+            and starting_act.starting_bonus_available
         ),
     )
 

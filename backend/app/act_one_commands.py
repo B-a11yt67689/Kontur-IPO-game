@@ -29,6 +29,7 @@ from app.act_one_command_schemas import (
     ActOneResult,
     ConfirmMarketingCommand,
 )
+from app.act_one_conflict import ActOneConflict
 from app.auth import unauthorized
 from app.development_assignments import (
     assign_development,
@@ -39,6 +40,7 @@ from app.development_assignments import (
 from app.development_roster import change_development_team
 from app.development_work import read_work
 from app.loan_ledger import issue_loan
+from app.loan_repayment import repay_loan
 from app.models import (
     ActOneState,
     GameCommand,
@@ -55,6 +57,7 @@ _REQUIRED_ROLE = {
     "confirm_marketing": "cmo",
     "prepare_finances": "cfo",
     "take_loan": "cfo",
+    "repay_loan": "cfo",
     "close_act": "cfo",
     "hire_development": "people",
     "replace_development": "people",
@@ -69,16 +72,6 @@ _TRACK_ROLE = {
     "advertising": "cmo",
     "infrastructure": "cto",
 }
-
-
-class ActOneConflict(Exception):
-    def __init__(
-        self, code: str, detail: str, *, current_version: int | None = None
-    ) -> None:
-        super().__init__(detail)
-        self.code = code
-        self.detail = detail
-        self.current_version = current_version
 
 
 def _participant_query(session_id: UUID, credential: str) -> Select[tuple[UUID]]:
@@ -239,6 +232,13 @@ def _apply_command(
             raise ActOneConflict(
                 "loan_limit_reached", "Two loans already issued this act"
             )
+    elif command.action == "repay_loan":
+        repay_loan(
+            session,
+            state,
+            command.loan_id,
+            use_interest_free_bonus=command.use_interest_free_bonus,
+        )
     elif command.action == "prepare_finances":
         state.finance_snapshot = _actual_finances(state).model_dump(mode="json")
         game.status = "act_one_finance"
@@ -274,13 +274,16 @@ def execute_act_one_command(
                 "Expected version does not match the current act version",
                 current_version=state.version,
             )
-        if command.action == "take_loan" and game.status != "act_one_finance":
+        if (
+            command.action in ("take_loan", "repay_loan")
+            and game.status != "act_one_finance"
+        ):
             raise ActOneConflict("finance_phase_required", "Financial phase required")
         if state is None or (
             game.status != "act_one"
             and not (
                 game.status == "act_one_finance"
-                and command.action in ("close_act", "take_loan")
+                and command.action in ("close_act", "take_loan", "repay_loan")
             )
         ):
             raise ActOneConflict("act_not_active", "Act one is not active")

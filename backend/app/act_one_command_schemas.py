@@ -13,6 +13,7 @@ ActOneAction = Literal[
     "confirm_marketing",
     "prepare_finances",
     "take_loan",
+    "repay_loan",
     "close_act",
     "upgrade_strategy",
     "hire_development",
@@ -56,6 +57,12 @@ class PrepareFinancesCommand(CommandPayload):
 
 class TakeLoanCommand(CommandPayload):
     action: Literal["take_loan"]
+
+
+class RepayLoanCommand(CommandPayload):
+    action: Literal["repay_loan"]
+    loan_id: UUID
+    use_interest_free_bonus: StrictBool
 
 
 class CloseActCommand(CommandPayload):
@@ -125,6 +132,7 @@ ActOneCommand = (
     | ConfirmMarketingCommand
     | PrepareFinancesCommand
     | TakeLoanCommand
+    | RepayLoanCommand
     | CloseActCommand
     | UpgradeStrategyCommand
     | HireDevelopmentCommand

@@ -29,6 +29,7 @@ from app.development_assignments import (
 from app.development_roster import development_teams
 from app.development_work import read_work
 from app.loan_ledger import FinanceView, build_finance_view
+from app.loan_repayment import can_repay_loan
 from app.marketing_scenario import calculate_marketing_scenario
 from app.models import ActOneState, GameSession, Participant, RoleAssignment
 from app.schemas import LobbyParticipant, PreparationRoles, RoleCode
@@ -45,6 +46,7 @@ SessionAction = Literal[
     "confirm_marketing",
     "prepare_finances",
     "take_loan",
+    "repay_loan",
     "preview_marketing",
     "close_act",
     "view_result",
@@ -108,7 +110,12 @@ def _available_actions(
     if phase == "act_one_finance":
         if role != "cfo" or finance is None:
             return []
-        return ["take_loan", "close_act"] if finance.remaining_issues else ["close_act"]
+        finance_actions: list[SessionAction] = []
+        if finance.remaining_issues:
+            finance_actions.append("take_loan")
+        if can_repay_loan(finance):
+            finance_actions.append("repay_loan")
+        return [*finance_actions, "close_act"]
     if phase == "act_one_completed":
         return ["view_result"]
     if phase != "act_one" or state is None or snapshot is None or strategies is None:
