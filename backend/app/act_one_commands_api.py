@@ -11,9 +11,9 @@ from app.act_one_api import participant_credential
 from app.act_one_command_schemas import (
     ActOneCommand,
     ActOneCommandResponse,
-    ActOneResult,
     CommandVersionConflictResponse,
     ConflictResponse,
+    SavedActOneResult,
 )
 from app.act_one_commands import (
     ActOneConflict,
@@ -56,12 +56,12 @@ async def post_act_one_command(
 
 @router.get(
     "/sessions/{session_id}/acts/1/result",
-    response_model=ActOneResult,
+    response_model=SavedActOneResult,
     responses={409: {"model": ConflictResponse}},
 )
 def get_act_one_result(
     session_id: UUID, credential: str = Depends(participant_credential)
-) -> ActOneResult | JSONResponse:
+) -> SavedActOneResult | JSONResponse:
     try:
         return read_act_one_result(session_id, credential)
     except ActOneConflict as conflict:

@@ -113,6 +113,7 @@ def test_development_and_advertising_decisions_survive_first_act_close(
         assert Decimal(
             snapshot(product)["marketing_actual"]["advertising_budget"]
         ) == Decimal("97.50")
+        send(product, "cfo", "prepare_finances")
         send(product, "cfo", "close_act", retry=True)
         completed = snapshot(product)
         assert completed["phase"] == "act_one_completed"

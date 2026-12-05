@@ -37,6 +37,13 @@ from app.strategy_tracks import FIRST_HIRING_UPGRADE_COST as FIRST_HIRING_UPGRAD
 from app.strategy_tracks import upgrade_hiring_track
 from app.support_payroll import calculate_support_payroll
 
+_READABLE_PHASES = (
+    "act_one",
+    "act_one_finance",
+    "act_one_completed",
+    "act_one_bankrupt",
+)
+
 
 @contextmanager
 def act_one_transaction() -> Iterator[Session]:
@@ -145,7 +152,7 @@ def start_act_one(session_id: UUID) -> ActOneSnapshot:
     with act_one_transaction() as session:
         game = locked_game(session, session_id)
         state = session.get(ActOneState, (session_id, 1))
-        if game.status in ("act_one", "act_one_finance", "act_one_completed"):
+        if game.status in _READABLE_PHASES:
             if state is None:
                 raise HTTPException(status_code=409, detail="Act one state missing")
         elif game.status == "preparation":
@@ -221,11 +228,7 @@ def read_act_one(
         status, state, role_code = row
         if required_role is not None:
             _require_role(role_code, required_role)
-        readable_phases = (
-            ("act_one", "act_one_finance", "act_one_completed")
-            if allow_completed
-            else ("act_one",)
-        )
+        readable_phases = _READABLE_PHASES if allow_completed else ("act_one",)
         if status not in readable_phases or state is None:
             raise HTTPException(status_code=409, detail="Act one is not available")
         response = build_act_one_snapshot(state)

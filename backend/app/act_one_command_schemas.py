@@ -5,7 +5,10 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool
 
+from app.act_finances import ActualPnl
+from app.loan_ledger import LoanView
 from app.marketing_teams import MarketingGrade
+from app.valuation import Valuation
 
 ActOneAction = Literal[
     "upgrade_hiring",
@@ -25,7 +28,9 @@ ActOneAction = Literal[
     "use_experiment_bonus",
     "use_infrastructure_bonus",
 ]
-ActOneCommandPhase = Literal["act_one", "act_one_finance", "act_one_completed"]
+ActOneCommandPhase = Literal[
+    "act_one", "act_one_finance", "act_one_completed", "act_one_bankrupt"
+]
 AdvertisingClients = Annotated[int, Field(strict=True, ge=0, le=3000)]
 MoneyString = Annotated[str, Field(pattern=r"^-?\d+(\.\d+)?$")]
 
@@ -178,3 +183,15 @@ class ActOneResult(BaseModel):
     operating_result: MoneyString
     balance_at_start: MoneyString
     balance_at_end: MoneyString
+
+
+class FinancialActOneResult(ActOneResult):
+    pnl: ActualPnl
+    balance_after_operations: MoneyString
+    loan_proceeds: MoneyString
+    loan_repayments: MoneyString
+    loans: list[LoanView]
+    valuation: Valuation
+
+
+SavedActOneResult = FinancialActOneResult | ActOneResult

@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from fastapi import HTTPException
+from pydantic import TypeAdapter
 from sqlalchemy import Select, and_, select
 from sqlalchemy.orm import Session
 
@@ -26,8 +27,9 @@ from app.act_one import (
 from app.act_one_command_schemas import (
     ActOneCommand,
     ActOneCommandResponse,
-    ActOneResult,
     ConfirmMarketingCommand,
+    FinancialActOneResult,
+    SavedActOneResult,
 )
 from app.act_one_conflict import ActOneConflict
 from app.auth import unauthorized
@@ -39,8 +41,8 @@ from app.development_assignments import (
 )
 from app.development_roster import change_development_team
 from app.development_work import read_work
-from app.loan_ledger import issue_loan
-from app.loan_repayment import repay_loan
+from app.loan_ledger import issue_loan, read_loan_operations
+from app.loan_repayment import mark_overdue_at_close, repay_loan
 from app.models import (
     ActOneState,
     GameCommand,
@@ -51,6 +53,9 @@ from app.models import (
 from app.product_experiments import run_experiment
 from app.strategy_tracks import advertising_limit, upgrade_track
 from app.technical_debt import apply_infrastructure_bonus, read_debt_assessment
+from app.valuation import calculate_valuation
+
+_SAVED_RESULT = TypeAdapter(SavedActOneResult)
 
 _REQUIRED_ROLE = {
     "upgrade_hiring": "people",
@@ -164,19 +169,19 @@ def _actual_finances(state: ActOneState) -> FinanceSnapshot:
 
 
 def _close_act(session: Session, game: GameSession, state: ActOneState) -> None:
-    finances = (
-        FinanceSnapshot.model_validate(state.finance_snapshot)
-        if game.status == "act_one_finance"
-        else _actual_finances(state)
-    )
+    finances = FinanceSnapshot.model_validate(state.finance_snapshot)
     pnl = finances.pnl
+    mark_overdue_at_close(session, state)
+    operations = read_loan_operations(session, state)
+    balance = operations.balance_after_financing(finances.balance_after_operations)
     work = read_work(state)
     work["assessment"] = read_debt_assessment(session, state)
     state.development_work = work
     completed_at = datetime.now(UTC)
-    result = ActOneResult(
+    result = FinancialActOneResult(
         session_id=state.session_id,
-        status="completed",
+        act_number=state.act_number,
+        status="bankrupt" if balance < 0 else "completed",
         completed_at=completed_at,
         clients_at_end=pnl.clients_at_end,
         gross_revenue=format(pnl.gross_revenue, "f"),
@@ -185,11 +190,19 @@ def _close_act(session: Session, game: GameSession, state: ActOneState) -> None:
         operating_costs=format(pnl.operating_costs, "f"),
         operating_result=format(pnl.operating_result, "f"),
         balance_at_start=format(pnl.balance_at_start, "f"),
-        balance_at_end=format(pnl.balance_after_operations, "f"),
+        balance_at_end=format(balance, "f"),
+        pnl=pnl,
+        balance_after_operations=format(finances.balance_after_operations, "f"),
+        loan_proceeds=format(operations.loan_proceeds, "f"),
+        loan_repayments=format(operations.loan_repayments, "f"),
+        loans=operations.loans,
+        valuation=calculate_valuation(
+            state.act_number, state.reputation_level, pnl.clients_at_end, balance
+        ),
     )
     state.completed_at = completed_at
     state.result = result.model_dump(mode="json")
-    game.status = "act_one_completed"
+    game.status = f"act_one_{result.status}"
 
 
 def _apply_command(
@@ -274,6 +287,10 @@ def execute_act_one_command(
                 "Expected version does not match the current act version",
                 current_version=state.version,
             )
+        if command.action == "close_act" and game.status == "act_one":
+            raise ActOneConflict(
+                "finance_phase_required", "Use prepare_finances before close_act"
+            )
         if (
             command.action in ("take_loan", "repay_loan")
             and game.status != "act_one_finance"
@@ -315,7 +332,7 @@ def execute_act_one_command(
     return response, applied
 
 
-def read_act_one_result(session_id: UUID, credential: str) -> ActOneResult:
+def read_act_one_result(session_id: UUID, credential: str) -> SavedActOneResult:
     """Check participant membership and read this act in a single statement."""
     statement = (
         _participant_query(session_id, credential)
@@ -334,4 +351,4 @@ def read_act_one_result(session_id: UUID, credential: str) -> ActOneResult:
             raise unauthorized()
         if row.result is None:
             raise ActOneConflict("act_result_pending", "Act one result is pending")
-        return ActOneResult.model_validate(row.result)
+        return _SAVED_RESULT.validate_python(row.result)

@@ -18,7 +18,7 @@ from app.act_one import (
     build_act_one_snapshot,
     participant_digest,
 )
-from app.act_one_command_schemas import ActOneResult
+from app.act_one_command_schemas import ActOneCommandPhase, SavedActOneResult
 from app.act_one_schemas import ActOneSnapshot, MarketingResultSchema
 from app.auth import unauthorized
 from app.database import create_database_engine, transaction
@@ -36,9 +36,7 @@ from app.schemas import LobbyParticipant, PreparationRoles, RoleCode
 from app.strategy_tracks import experiment_limits, track_snapshot
 from app.technical_debt import read_debt_assessment
 
-SessionPhase = Literal[
-    "lobby", "preparation", "act_one", "act_one_finance", "act_one_completed"
-]
+SessionPhase = Literal["lobby", "preparation"] | ActOneCommandPhase
 SessionAction = Literal[
     "select_role",
     "upgrade_hiring",
@@ -81,7 +79,7 @@ class SessionStateView(BaseModel):
     )
     marketing_decision: dict[str, JsonValue] | None
     finance: FinanceView | None
-    result: ActOneResult | None
+    result: SavedActOneResult | None
     available_actions: list[SessionAction]
     strategies: dict[str, JsonValue] | None
     development_teams: list[dict[str, str]]
@@ -116,7 +114,7 @@ def _available_actions(
         if can_repay_loan(finance):
             finance_actions.append("repay_loan")
         return [*finance_actions, "close_act"]
-    if phase == "act_one_completed":
+    if phase in ("act_one_completed", "act_one_bankrupt"):
         return ["view_result"]
     if phase != "act_one" or state is None or snapshot is None or strategies is None:
         return []
@@ -183,7 +181,7 @@ def _available_actions(
     if role == "cfo":
         actions.append("preview_marketing")
         if state.marketing_decision is not None:
-            actions.extend(("prepare_finances", "close_act"))
+            actions.append("prepare_finances")
     return actions
 
 

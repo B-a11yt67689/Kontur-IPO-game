@@ -69,6 +69,7 @@ def test_actual_rosters_and_ad_limit_drive_the_saved_finances(
         assert read()["act"]["action_points"] == 30
         send("cmo", "confirm_marketing", advertising_clients=960)
         assert read()["act"]["action_points"] == 30
+        send("cfo", "prepare_finances")
         send("cfo", "close_act")
         result = read()["result"]
         assert result["clients_at_end"] == 98

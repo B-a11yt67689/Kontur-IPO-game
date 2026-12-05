@@ -130,19 +130,39 @@ def test_first_act_result_is_saved_and_notified_to_both_players(
         confirmed = state()
         assert confirmed["marketing_decision"]["advertising_roll"] == 11
         assert confirmed["act"]["action_points"] == 40
-        assert "close_act" in confirmed["available_actions"]
+        assert "close_act" not in confirmed["available_actions"]
+        assert "prepare_finances" in confirmed["available_actions"]
         assert command("close_act", 3, people).status_code == 403
-
-        close_id = str(uuid4())
-        closed = command("close_act", 3, cfo, command_id=close_id)
-        assert closed.status_code == 200, closed.text
+        direct = command("close_act", 3, cfo)
+        assert direct.status_code == 409
+        assert direct.json()["code"] == "finance_phase_required"
+        assert "prepare_finances" in direct.json()["detail"]
+        assert command("prepare_finances", 3, cfo).status_code == 200
+        assert (
+            first.receive_json()["status"]
+            == second.receive_json()["status"]
+            == "act_one_finance"
+        )
+        assert "close_act" in state()["available_actions"]
+        assert command("close_act", 4, people).status_code == 403
+        with ThreadPoolExecutor(2) as pool:
+            closes = list(pool.map(lambda _: command("close_act", 4, cfo), range(2)))
+        assert sorted(response.status_code for response in closes) == [200, 409]
+        closed = next(response for response in closes if response.status_code == 200)
+        stale = next(response for response in closes if response.status_code == 409)
+        assert (
+            stale.json()["code"] == "stale_version"
+            and stale.json()["current_version"] == 5
+        )
+        close_id = closed.json()["command_id"]
         assert (
             first.receive_json()["status"]
             == second.receive_json()["status"]
             == "act_one_completed"
         )
-        assert command("close_act", 3, cfo, command_id=close_id).json() == closed.json()
-        assert len(notifications) == 3
+        stored = state()["result"]
+        assert command("close_act", 4, cfo, command_id=close_id).json() == closed.json()
+        assert len(notifications) == 4
         historical = client.get(team.act_path, headers=finance_headers)
         assert historical.status_code == 200
         assert client.post(f"{team.act_path}/start").json() == historical.json()
@@ -152,11 +172,13 @@ def test_first_act_result_is_saved_and_notified_to_both_players(
         result = returned_client.get(result_path, headers=finance_headers)
         assert result.status_code == 200, result.text
         data = result.json()
+        assert data == stored
         assert data["clients_at_end"] == 85
         assert Decimal(data["gross_revenue"]) == Decimal("193.80")
         assert Decimal(data["balance_at_end"]) == Decimal("509.30")
+        assert data["valuation"]["value_dollars"] == "1550"
         restored = returned_client.get(state_path, headers=finance_headers).json()
-        assert restored["phase"] == "act_one_completed" and restored["version"] == 4
+        assert restored["phase"] == "act_one_completed" and restored["version"] == 5
         assert restored["result"] == data
         assert other.actors["cfo"].get(result_path).status_code == 401
         assert (
