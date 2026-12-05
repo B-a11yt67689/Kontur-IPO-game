@@ -248,3 +248,47 @@ class GameCommand(Base):
     command_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
     request: Mapped[dict] = mapped_column(JSONB(none_as_null=True))
     response: Mapped[dict] = mapped_column(JSONB(none_as_null=True))
+
+
+class Loan(Base):
+    __tablename__ = "loans"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["session_id", "issued_act"],
+            ["act_one_states.session_id", "act_one_states.act_number"],
+            name="fk_loans_issued_act",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["session_id", "repaid_act"],
+            ["act_one_states.session_id", "act_one_states.act_number"],
+            name="fk_loans_repaid_act",
+        ),
+        CheckConstraint("principal = 250", name="ck_loans_principal"),
+        CheckConstraint("due_act >= issued_act", name="ck_loans_due_act"),
+        CheckConstraint(
+            "overdue_since_act >= due_act", name="ck_loans_overdue_since_act"
+        ),
+        CheckConstraint(
+            "(repaid_act IS NULL AND repaid_at IS NULL AND repayment_amount IS NULL) "
+            "OR (repaid_act IS NOT NULL AND repaid_at IS NOT NULL "
+            "AND repayment_amount IS NOT NULL AND repaid_act >= issued_act "
+            "AND repayment_amount IN (250, 300))",
+            name="ck_loans_repayment",
+        ),
+    )
+
+    loan_id: Mapped[UUID] = mapped_column(
+        Uuid, primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    session_id: Mapped[UUID] = mapped_column(Uuid, index=True)
+    issued_act: Mapped[int] = mapped_column(Integer)
+    issued_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("CURRENT_TIMESTAMP")
+    )
+    principal: Mapped[Decimal] = mapped_column(Numeric(10, 2))
+    due_act: Mapped[int] = mapped_column(Integer)
+    overdue_since_act: Mapped[int | None] = mapped_column(Integer)
+    repaid_act: Mapped[int | None] = mapped_column(Integer)
+    repaid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    repayment_amount: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))

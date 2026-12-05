@@ -38,6 +38,7 @@ from app.development_assignments import (
 )
 from app.development_roster import change_development_team
 from app.development_work import read_work
+from app.loan_ledger import issue_loan
 from app.models import (
     ActOneState,
     GameCommand,
@@ -53,6 +54,7 @@ _REQUIRED_ROLE = {
     "upgrade_hiring": "people",
     "confirm_marketing": "cmo",
     "prepare_finances": "cfo",
+    "take_loan": "cfo",
     "close_act": "cfo",
     "hire_development": "people",
     "replace_development": "people",
@@ -232,6 +234,11 @@ def _apply_command(
         return apply_infrastructure_bonus(state)
     if command.action == "confirm_marketing":
         _confirm_marketing(state, command)
+    elif command.action == "take_loan":
+        if not issue_loan(session, state, due_act=state.act_number + 1):
+            raise ActOneConflict(
+                "loan_limit_reached", "Two loans already issued this act"
+            )
     elif command.action == "prepare_finances":
         state.finance_snapshot = _actual_finances(state).model_dump(mode="json")
         game.status = "act_one_finance"
@@ -267,9 +274,14 @@ def execute_act_one_command(
                 "Expected version does not match the current act version",
                 current_version=state.version,
             )
+        if command.action == "take_loan" and game.status != "act_one_finance":
+            raise ActOneConflict("finance_phase_required", "Financial phase required")
         if state is None or (
             game.status != "act_one"
-            and not (game.status == "act_one_finance" and command.action == "close_act")
+            and not (
+                game.status == "act_one_finance"
+                and command.action in ("close_act", "take_loan")
+            )
         ):
             raise ActOneConflict("act_not_active", "Act one is not active")
 

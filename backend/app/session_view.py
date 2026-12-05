@@ -9,7 +9,6 @@ from sqlalchemy import and_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, aliased
 
-from app.act_finances import FinanceSnapshot
 from app.act_marketing_roster import (
     MARKETING_HIRE_COSTS,
     confirmed_marketing_scenario,
@@ -29,6 +28,7 @@ from app.development_assignments import (
 )
 from app.development_roster import development_teams
 from app.development_work import read_work
+from app.loan_ledger import FinanceView, build_finance_view
 from app.marketing_scenario import calculate_marketing_scenario
 from app.models import ActOneState, GameSession, Participant, RoleAssignment
 from app.schemas import LobbyParticipant, PreparationRoles, RoleCode
@@ -44,6 +44,7 @@ SessionAction = Literal[
     "apply_metric_bonus",
     "confirm_marketing",
     "prepare_finances",
+    "take_loan",
     "preview_marketing",
     "close_act",
     "view_result",
@@ -77,7 +78,7 @@ class SessionStateView(BaseModel):
         description="First-act snapshot in the existing act resource format."
     )
     marketing_decision: dict[str, JsonValue] | None
-    finance: FinanceSnapshot | None
+    finance: FinanceView | None
     result: ActOneResult | None
     available_actions: list[SessionAction]
     strategies: dict[str, JsonValue] | None
@@ -98,13 +99,16 @@ def _available_actions(
     state: ActOneState | None,
     snapshot: ActOneSnapshot | None,
     strategies: dict | None,
+    finance: FinanceView | None,
 ) -> list[SessionAction]:
     if phase == "preparation":
         if role is None and None in (roles.cto, roles.cmo, roles.people, roles.cfo):
             return ["select_role"]
         return []
     if phase == "act_one_finance":
-        return ["close_act"] if role == "cfo" else []
+        if role != "cfo" or finance is None:
+            return []
+        return ["take_loan", "close_act"] if finance.remaining_issues else ["close_act"]
     if phase == "act_one_completed":
         return ["view_result"]
     if phase != "act_one" or state is None or snapshot is None or strategies is None:
@@ -181,7 +185,9 @@ def read_session_state(session_id: UUID, credential: str) -> SessionStateView:
     try:
         engine = create_database_engine()
         try:
-            with transaction(engine) as session:
+            # The act version and its loan rows must share one MVCC snapshot.
+            reader = engine.execution_options(isolation_level="REPEATABLE READ")
+            with transaction(reader) as session:
                 return _read_session_state(session, session_id, credential)
         finally:
             engine.dispose()
@@ -279,6 +285,9 @@ def _read_session_state(
             for grade in ("junior", "middle", "senior")
         }
 
+    finance = (
+        build_finance_view(session, state, is_cfo=role == "cfo") if state else None
+    )
     return SessionStateView(
         session_id=session_id,
         name=game.name,
@@ -295,10 +304,10 @@ def _read_session_state(
         roles=roles,
         act=snapshot,
         marketing_decision=state.marketing_decision if state is not None else None,
-        finance=state.finance_snapshot if state is not None else None,
+        finance=finance,
         result=state.result if state is not None else None,
         available_actions=_available_actions(
-            phase, role, is_captain, roles, state, snapshot, strategies
+            phase, role, is_captain, roles, state, snapshot, strategies, finance
         ),
         strategies=strategies,
         development_teams=development_teams(state) if state is not None else [],

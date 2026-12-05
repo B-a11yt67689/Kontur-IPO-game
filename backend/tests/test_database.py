@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import IntegrityError
 
@@ -58,7 +59,9 @@ def test_migration_schema(migrated_database: str) -> None:
             )
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0007_metric_positions"
+                == ScriptDirectory.from_config(
+                    Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+                ).get_current_head()
             )
     finally:
         engine.dispose()
