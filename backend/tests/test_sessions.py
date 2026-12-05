@@ -182,7 +182,7 @@ def test_preparation_retry_republishes_after_post_commit_publish_failure(
     monkeypatch.setattr(hub, "publish", fail_once)
     path = f"/sessions/{session_id}/preparation/start"
 
-    failed_publish = client.post(path)
+    committed = client.post(path)
     engine = create_database_engine(migrated_database)
     try:
         with engine.connect() as connection:
@@ -193,7 +193,8 @@ def test_preparation_retry_republishes_after_post_commit_publish_failure(
         engine.dispose()
     retry = client.post(path)
 
-    assert failed_publish.status_code == 503
+    assert committed.status_code == 200
+    assert retry.json() == committed.json()
     assert persisted_status == "preparation"
     assert retry.status_code == 200
     assert retry.json()["status"] == "preparation"

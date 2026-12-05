@@ -1,0 +1,37 @@
+:root { color-scheme:light; font:16px/1.5 Inter,system-ui,sans-serif; background:#f3f5f2; color:#1c302b; }
+* { box-sizing:border-box; }
+body { margin:0; }
+[hidden] { display:none !important; }
+header { background:#163b31; color:#fff; padding:1rem max(5vw,calc((100vw - 64rem)/2)); display:flex; justify-content:space-between; gap:1rem; align-items:center; }
+.brand { font-weight:750; font-size:1.25rem; }
+#socket-status { font-size:.88rem; }
+main { max-width:68rem; margin:2.5rem auto; padding:0 2rem; }
+h1 { font-size:clamp(2rem,5vw,3.3rem); line-height:1.1; margin:0 0 .6rem; }
+h2 { font-size:1.22rem; margin:0 0 .85rem; }
+#identity { margin:.25rem 0 1.5rem; color:#4c6158; }
+p:empty { display:none; }
+form,.panel { border:1px solid #ccd6cc; background:#fff; border-radius:.7rem; padding:1.3rem; }
+form { display:grid; gap:1rem; max-width:35rem; align-items:end; }
+#admin { max-width:40rem; }
+#admin form { border:0; padding:1rem 0; }
+label { display:grid; gap:.35rem; }
+input,select,button { font:inherit; padding:.55rem .75rem; border:1px solid #82958e; border-radius:.35rem; }
+input,select { min-width:0; width:100%; color:#1c302b; background:white; }
+input[type=checkbox] { width:auto; }
+button { color:white; background:#185941; border-color:#185941; cursor:pointer; width:fit-content; }
+button:disabled { opacity:.55; cursor:wait; }
+button:hover:not(:disabled) { background:#123f30; }
+:focus-visible { outline:3px solid #bf7700; outline-offset:2px; }
+.actions,.loan { display:flex; flex-wrap:wrap; gap:.75rem; align-items:center; }
+.actions { margin:.8rem 0; }
+#game { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1rem; }
+.summary,#game>.actions { grid-column:1/-1; }
+.summary { background:#214e40; color:white; border-radius:.7rem; padding:1.3rem; display:grid; grid-template-columns:repeat(auto-fit,minmax(9rem,1fr)); gap:1rem; }
+.summary span,.summary strong { display:block; }
+.summary strong { font-size:clamp(1.35rem,3vw,2rem); font-variant-numeric:tabular-nums; }
+dl { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.35rem 1rem; margin:0; }
+dd { margin:0; text-align:right; font-variant-numeric:tabular-nums; }
+.loan { border-top:1px solid #d8dfda; padding:.75rem 0; }
+.loan span { color:#465e52; }
+#status { padding:.65rem .85rem; background:#f7edcf; }
+@media(max-width:650px) { main { margin:1.5rem auto; padding:0 1rem; } #game { grid-template-columns:1fr; } header { padding:.8rem 1rem; } }
